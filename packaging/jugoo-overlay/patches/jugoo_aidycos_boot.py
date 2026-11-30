@@ -99,8 +99,11 @@ def _apply_workspace_icon_files() -> None:
     paint = icons.configure_workspace_icon
     original = workspace.WorkspaceApplicationIcon.__init__
 
-    def __init__(self, window, icon_name: str, focused: bool) -> None:
-        original(self, window, icon_name, focused)
+    def __init__(self, window, icon_name: str, focused: bool, *args, **kwargs) -> None:
+        # Forward every argument: Jugoo's widget takes extra keyword-only
+        # options (on_activate, on_action, workspace_id, minimized). A fixed
+        # signature here made every desktop icon fail and left the bar blank.
+        original(self, window, icon_name, focused, *args, **kwargs)
         image = self.get_child()
         if not isinstance(image, Gtk.Image):
             return
