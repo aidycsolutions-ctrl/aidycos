@@ -10,7 +10,7 @@ class ControlCenterView(str, Enum):
 
     FULL = "full"
     NETWORK = "network"
-    BLUETOOTH = "bluetooth"
     AUDIO = "audio"
     MEDIA = "media"
     PHONE = "phone"
+    BLUETOOTH = "bluetooth"
