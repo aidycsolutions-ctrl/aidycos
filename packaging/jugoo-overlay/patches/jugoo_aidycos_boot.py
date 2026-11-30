@@ -10,9 +10,15 @@ from pathlib import Path
 OPT_JUGOO = Path("/opt/aidyc/jugoo")
 USER_JUGOO = Path.home() / ".local/share/aidycos/jugoo"
 
-# Prefer the user checkout when it carries newer AidyCOS bar modules that
-# have not been deployed to /opt yet (no sudo). Otherwise use managed /opt.
-if (USER_JUGOO / "shell/widgets/barra/host_identity.py").is_file():
+# Prefer managed /opt so aidycos-update always takes effect. Use the user
+# checkout only while it carries AidyCOS bar modules that /opt does not have
+# yet (no sudo deploy). Same rule as the ``jugoo`` launcher script: a stale
+# user tree must never shadow an up-to-date /opt (that hid new features such
+# as the Super+R app wheel on updated PCs).
+if (
+    (USER_JUGOO / "shell/widgets/barra/host_identity.py").is_file()
+    and not (OPT_JUGOO / "shell/widgets/barra/host_identity.py").is_file()
+):
     JUGOO_DIR = USER_JUGOO
 elif (OPT_JUGOO / ".aidycos-managed").is_file() and (OPT_JUGOO / "shell").is_dir():
     JUGOO_DIR = OPT_JUGOO

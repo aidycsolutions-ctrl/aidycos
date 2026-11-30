@@ -1170,6 +1170,7 @@ input {
     kb_file = ~/.config/hypr/aidycos-keymap.xkb
 }
 bind = SUPER, SPACE, exec, jugoo action launcher
+bind = SUPER, R, exec, jugoo action app-wheel
 bind = SUPER, E, exec, aidycexplorer
 bind = SUPER, G, exec, aidyship ui
 bind = SUPER, K, exec, aidycalc ui
@@ -1226,6 +1227,23 @@ else
     missing=1
   fi
   grep -qF 'bind = SUPER, Y, workspace, +1' "${HYPR_AIDYCOS_CONF}" || grep -qF 'bind = SUPER, Y, workspace, +1' "${HYPR_CONF}" 2>/dev/null || missing=1
+  # Super+R opens the quick-access app wheel. Keep exactly one definition: if
+  # Jugoo's managed block in hyprland.conf already has it, a second one here
+  # would toggle the wheel open and closed in one keypress.
+  _wheel_re='^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*R,[[:space:]]*exec,[[:space:]]*jugoo action app-wheel'
+  _super_r_any='^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*R,'
+  _wheel_in_aidycos=0
+  _wheel_in_hypr=0
+  _super_r_other=0
+  if grep -qE "${_wheel_re}" "${HYPR_AIDYCOS_CONF}"; then _wheel_in_aidycos=1; fi
+  if [[ -f "${HYPR_CONF}" ]] && grep -qE "${_wheel_re}" "${HYPR_CONF}"; then _wheel_in_hypr=1; fi
+  if grep -E "${_super_r_any}" "${HYPR_AIDYCOS_CONF}" 2>/dev/null | grep -qvE "app-wheel"; then _super_r_other=1; fi
+  if [[ -f "${HYPR_CONF}" ]] && grep -E "${_super_r_any}" "${HYPR_CONF}" | grep -qvE "app-wheel"; then _super_r_other=1; fi
+  if [[ "${_wheel_in_aidycos}" == 1 && "${_wheel_in_hypr}" == 1 ]]; then
+    missing=1
+  elif [[ "${_wheel_in_aidycos}" == 0 && "${_wheel_in_hypr}" == 0 && "${_super_r_other}" == 0 ]]; then
+    missing=1
+  fi
   # Super+C is reserved for Cursor (hyprland.conf); strip any old AidyChat bind.
   if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*C,[[:space:]]*exec,[[:space:]]*aidylink ui' "${HYPR_AIDYCOS_CONF}"; then
     missing=1
@@ -1294,6 +1312,14 @@ EOF
     if ! grep -qF 'bind = SUPER, Y, workspace, +1' "${HYPR_AIDYCOS_CONF}" \
        && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qF 'bind = SUPER, Y, workspace, +1' "${HYPR_CONF}"; }; then
       printf 'bind = SUPER, Y, workspace, +1\n' >>"${HYPR_AIDYCOS_CONF}"
+    fi
+    if [[ -f "${HYPR_CONF}" ]] && grep -qE "${_wheel_re}" "${HYPR_CONF}"; then
+      # Jugoo's managed block owns Super+R already; drop our copy.
+      sed -i -E "/${_wheel_re}/d" "${HYPR_AIDYCOS_CONF}"
+    elif ! grep -qE "${_wheel_re}" "${HYPR_AIDYCOS_CONF}" && [[ "${_super_r_other}" == 0 ]]; then
+      printf 'bind = SUPER, R, exec, jugoo action app-wheel\n' >>"${HYPR_AIDYCOS_CONF}"
+    elif [[ "${_super_r_other}" == 1 ]]; then
+      echo "Super+R ya tiene otro atajo en tu configuración; la rueda de aplicaciones no se enlazó. Usa: jugoo action app-wheel"
     fi
     if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*C,[[:space:]]*exec,[[:space:]]*aidylink ui' "${HYPR_AIDYCOS_CONF}"; then
       sed -i -E '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*C,[[:space:]]*exec,[[:space:]]*aidylink ui/d' "${HYPR_AIDYCOS_CONF}"
