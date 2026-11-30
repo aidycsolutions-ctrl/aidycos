@@ -16,7 +16,6 @@ esas vías dejan el endpoint en STALL. ``--dry-run`` no envía nada.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import glob
 import logging
 import os
@@ -45,11 +44,6 @@ PULSE_JOB_MAX = 64
 _JOB_HEAD_RE = re.compile(r"^(\S+-\d+)\s+\S+\s+(\d+)\b")
 _META_LINE_RE = re.compile(
     r"^(?:alerts|alertas|status|estado|queued for|en cola para)\b",
-    re.IGNORECASE,
-)
-# El pulso del propio cajón y las páginas de prueba no deben volver a abrirlo.
-_SKIP_TITLE_RE = re.compile(
-    r"open drawer|caj[oó]n|p[aá]gina de prueba|test page|\btest\b|\bprueba\b",
     re.IGNORECASE,
 )
 
@@ -263,29 +257,6 @@ def parse_completed_jobs(text: str) -> list[tuple[str, int, str]]:
     return jobs
 
 
-def should_open_after_print(title: str, size: int = PULSE_JOB_MAX + 1) -> bool:
-    """Una factura sí abre el cajón. El pulso y la página de prueba, no."""
-    if size <= PULSE_JOB_MAX:
-        return False
-    return _SKIP_TITLE_RE.search(str(title or "").strip()) is None
-
-
-def kicks_for_new_jobs(
-    seen: set[str] | None,
-    jobs: list[tuple[str, int, str]],
-) -> tuple[set[str], list[tuple[str, int, str]]]:
-    """La primera lectura solo recuerda trabajos ya impresos."""
-    keys = {key for key, _size, _title in jobs}
-    if seen is None:
-        return keys, []
-    fresh = [
-        (key, size, title)
-        for key, size, title in jobs
-        if key not in seen and should_open_after_print(title, size)
-    ]
-    return seen | keys, fresh
-
-
 def _lpstat(queue: str, *extra: str, run=None) -> str:
     sender = run or subprocess.run
     try:
@@ -300,16 +271,6 @@ def _lpstat(queue: str, *extra: str, run=None) -> str:
         logger.error("No se pudo consultar %s: %s", queue, error)
         return ""
     return result.stdout or ""
-
-
-def completed_jobs_text(queue: str = DRAWER_QUEUE, *, run=None) -> str:
-    # Sin -l: no pide el detalle de todo el historial en cada vuelta.
-    return _lpstat(queue, "-W", "completed", run=run)
-
-
-def queue_is_idle(queue: str, *, run=None) -> bool:
-    """True cuando no hay una factura ocupando la XPRINTER."""
-    return not _lpstat(queue, run=run).strip()
 
 
 def is_pulse_job(title: str, size: int) -> bool:
@@ -355,41 +316,6 @@ def cancel_pulse_jobs(queue: str, *, run=None) -> list[str]:
     return removed
 
 
-def submit_pulse(queue: str = DRAWER_QUEUE) -> None:
-    """Escribe el pulso en usblp y vuelve. No usa ``lp`` ni espera a CUPS."""
-    del queue
-    opened, detail = openCashDrawer()
-    if not opened:
-        logger.error("El pulso tras imprimir no salió: %s", detail)
-
-
-def watch_prints(queue: str = DRAWER_QUEUE, *, interval: float = 0.4) -> int:
-    """Abre el cajón cuando la factura ya salió y la cola está libre."""
-    lock_path = Path.home() / ".local" / "share" / "aidycos" / "cajon-watch.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_file = lock_path.open("a+", encoding="utf-8")
-    try:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        logger.info("El vigilante del cajón ya está corriendo")
-        return 0
-    cancel_pulse_jobs(queue)
-    seen: set[str] | None = None
-    pending = False
-    last_pulse = 0.0
-    logger.info("Vigilando impresiones de %s sin interrumpir la cola", queue)
-    while True:
-        seen, fresh = kicks_for_new_jobs(seen, parse_completed_jobs(completed_jobs_text(queue)))
-        if fresh:
-            pending = True
-        if pending and queue_is_idle(queue) and (time.time() - last_pulse) > 1.5:
-            submit_pulse(queue)
-            pending = False
-            last_pulse = time.time()
-            logger.info("Cajón abierto después de imprimir")
-        time.sleep(interval)
-
-
 def command_path() -> Path:
     """Copia este archivo a ~/.local/bin para no seguir ejecutando una versión vieja."""
     source = Path(__file__).resolve()
@@ -403,28 +329,24 @@ def command_path() -> Path:
 
 
 def ensure_session_config(text: str, command: str) -> str:
-    """Añade F6 y el vigilante. No duplica el atajo si ya apunta a este comando."""
+    """Deja solo F6. Quita el vigilante viejo que abría el cajón al imprimir."""
     bind = f"bind = , F6, exec, {command}"
-    watch = f"exec-once = {command} watch"
     bind_re = re.compile(r"(?m)^[ \t]*bind[ \t]*=[ \t]*,[ \t]*F6,[ \t]*exec,.*$")
-    watch_re = re.compile(r"(?m)^[ \t]*exec-once[ \t]*=[ \t]*.*aidycos-cajon(?:\s+watch)?[ \t]*$")
+    watch_re = re.compile(
+        r"(?m)^[ \t]*exec-once[ \t]*=[ \t]*.*aidycos-cajon[ \t]+watch[ \t]*\n?"
+    )
+    text = watch_re.sub("", text)
     if bind_re.search(text):
         text = bind_re.sub(bind, text, count=1)
     else:
         if text and not text.endswith("\n"):
             text += "\n"
         text += bind + "\n"
-    if watch_re.search(text):
-        text = watch_re.sub(watch, text, count=1)
-    else:
-        if text and not text.endswith("\n"):
-            text += "\n"
-        text += watch + "\n"
     return text
 
 
 def install_session(conf_path: Path | None = None) -> int:
-    """Deja F6 y la apertura tras imprimir en la sesión actual."""
+    """Deja F6 en la sesión y para el vigilante viejo (AidyC ya abre el cajón al imprimir)."""
     command = str(command_path())
     conf = conf_path or (Path.home() / ".config" / "hypr" / "aidycos.conf")
     conf.parent.mkdir(parents=True, exist_ok=True)
@@ -434,16 +356,8 @@ def install_session(conf_path: Path | None = None) -> int:
         conf.write_text(updated, encoding="utf-8")
     if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
         subprocess.run(["hyprctl", "reload"], check=False, timeout=5)
-    # El vigilante viejo sigue encolando pulsos. Hay que pararlo antes de arrancar este.
     subprocess.run(["pkill", "-f", "aidycos-cajon watch"], check=False)
-    time.sleep(0.3)
-    subprocess.Popen(
-        [command, "watch"],
-        start_new_session=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    print(f"F6 y vigilante listos ({command})")
+    print(f"F6 listo ({command})")
     return 0
 
 
@@ -467,8 +381,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "action",
         nargs="?",
-        choices=("watch", "install-session", "clear"),
-        help="watch: abrir tras cada factura. clear: borrar Open Drawer atascados. install-session: atajo F6.",
+        choices=("install-session", "clear"),
+        help="clear: borrar Open Drawer atascados. install-session: dejar solo el atajo F6.",
     )
     parser.add_argument("conf", nargs="?", help="hyprland aidycos.conf, solo con install-session.")
     args = parser.parse_args(argv)
@@ -477,8 +391,6 @@ def main(argv: list[str] | None = None) -> int:
         removed = cancel_pulse_jobs(args.printer or DRAWER_QUEUE)
         print("quitados=" + (",".join(removed) if removed else "-"))
         return 0
-    if args.action == "watch":
-        return watch_prints(args.printer or DRAWER_QUEUE)
     if args.action == "install-session":
         conf = Path(args.conf).expanduser() if args.conf else None
         return install_session(conf)

@@ -1183,7 +1183,6 @@ bind = SUPER SHIFT, U, exec, aidycos-update --check
 exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DISPLAY
 exec-once = /usr/local/bin/aidycos-prefer-external-display
 exec-once = /usr/local/bin/aidycos-numlock
-exec-once = /usr/local/bin/aidycos-cajon watch
 exec-once = /usr/bin/thunar --daemon
 exec-once = /usr/local/bin/aidycos-download-dir ensure
 exec-once = /usr/local/bin/aidycos-download-dir watch
@@ -1638,10 +1637,10 @@ if [[ -f "${ROOT}/scripts/apply-hypr-apagar.py" ]]; then
     echo "Aviso: no se pudo instalar el atajo Super+Alt+F4 de apagado." >&2
   fi
 fi
-# F6 abre el cajón. El vigilante lo abre al terminar una factura en XPRINTER.
+# F6 abre el cajón. AidyC ya lo abre al imprimir; no hay vigilante extra.
 if [[ -f "${ROOT}/scripts/aidycos-cajon" && -n "${HYPR_AIDYCOS_CONF:-}" ]]; then
   if ! python3 "${ROOT}/scripts/aidycos-cajon" install-session "${HYPR_AIDYCOS_CONF}"; then
-    echo "Aviso: no se pudo dejar F6 ni el vigilante del cajón." >&2
+    echo "Aviso: no se pudo dejar el atajo F6 del cajón." >&2
   fi
 fi
 
