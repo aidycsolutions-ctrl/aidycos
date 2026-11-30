@@ -457,3 +457,18 @@ def _cmdline_has_aidycai(pid: int | None) -> bool:
     text = raw.replace(b"\x00", b" ").decode("utf-8", "ignore").casefold()
     return "aidycai" in text
 
+
+def add_user_icon_search_paths(icon_theme: object) -> tuple[Path, ...]:
+    """Make XDG-installed user icons visible to GTK icon-name lookups."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")).expanduser()
+    candidates = (data_home / "icons", Path.home() / ".icons")
+    existing = {str(Path(path).expanduser()) for path in icon_theme.get_search_path()}
+    added: list[Path] = []
+    for candidate in candidates:
+        path = candidate.resolve()
+        if not path.is_dir() or str(path) in existing:
+            continue
+        icon_theme.append_search_path(str(path))
+        existing.add(str(path))
+        added.append(path)
+    return tuple(added)

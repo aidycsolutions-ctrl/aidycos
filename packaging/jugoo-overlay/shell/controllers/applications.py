@@ -29,6 +29,8 @@ from ..servicios.aplicaciones.applications import (
 )
 from ..servicios.escritorio.hyprland import WINDOW_FOCUS_REQUESTED, HyprlandService
 from ..servicios.sistema.system import SystemStatsService
+from ..widgets.aplicaciones.app_wheel import AppWheelWindow, query_cursor_position
+from ..widgets.aplicaciones.app_wheel_layout import wheel_applications
 from ..widgets.aplicaciones.launcher import AppLauncherWindow
 
 
@@ -62,6 +64,13 @@ class ApplicationsController:
             )
         )
 
+        self._app_wheel = PopupHandle(
+            lambda: AppWheelWindow(
+                shell_window,
+                on_launch=self._activate_application,
+            )
+        )
+
         event_bus.subscribe(APP_ACTIVATE_REQUESTED, self._on_activate_requested)
         event_bus.subscribe(LAUNCHER_TOGGLE_REQUESTED, self._on_launcher_toggle)
         event_bus.subscribe(APPLICATIONS_CHANGED, self._on_applications_changed)
@@ -70,9 +79,31 @@ class ApplicationsController:
         launcher = self._launcher.maybe
         if launcher is not None:
             launcher.close_launcher()
+        self.close_app_wheel()
 
     def toggle_launcher(self) -> None:
+        self.close_app_wheel()
         self._launcher.get().toggle_launcher()
+
+    def toggle_app_wheel(self) -> None:
+        wheel = self._app_wheel.get()
+        if wheel.is_open():
+            wheel.close_wheel()
+            return
+        launcher = self._launcher.maybe
+        if launcher is not None:
+            launcher.close_launcher()
+        snapshot = self._applications.snapshot
+        favorites = tuple(
+            app for app_id in snapshot.favorite_ids if (app := snapshot.app_by_id(app_id)) is not None
+        )
+        applications = wheel_applications(snapshot.pinned_apps(), favorites)
+        wheel.open_wheel(applications, cursor=query_cursor_position())
+
+    def close_app_wheel(self) -> None:
+        wheel = self._app_wheel.maybe
+        if wheel is not None:
+            wheel.close_wheel()
 
     def open_search(self) -> None:
         self._launcher.get().open_search_mode()
