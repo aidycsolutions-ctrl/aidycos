@@ -96,10 +96,59 @@ def format_mtime(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
 
 
+AUDIO_SUFFIXES = frozenset(
+    {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".wma", ".aiff", ".aif", ".mka"}
+)
+VIDEO_SUFFIXES = frozenset(
+    {".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".wmv", ".flv", ".3gp", ".mpg", ".mpeg", ".ts", ".ogv"}
+)
+
+
+def media_kind(path: Path) -> str | None:
+    """'audio' or 'video' for files the built-in player handles, else None."""
+    suffix = Path(path).suffix.casefold()
+    if suffix in AUDIO_SUFFIXES:
+        return "audio"
+    if suffix in VIDEO_SUFFIXES:
+        return "video"
+    return None
+
+
+def media_playlist(path: Path, *, show_hidden: bool = False) -> tuple[list[Path], int]:
+    """The playable files next to path, in name order, and path's position."""
+    path = Path(path)
+    try:
+        siblings = list_directory(path.parent, show_hidden=show_hidden)
+    except OSError:
+        return [path], 0
+    playlist = [entry.path for entry in siblings if not entry.is_dir and media_kind(entry.path)]
+    playlist.sort(key=lambda item: item.name.casefold())
+    if path not in playlist:
+        return [path], 0
+    return playlist, playlist.index(path)
+
+
+def format_clock(seconds: float | None) -> str:
+    if seconds is None or seconds < 0:
+        return "--:--"
+    total = int(seconds)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
 def icon_name_for(entry: DirEntry) -> str:
     if entry.is_dir:
         return "folder"
-    return _ICON_BY_SUFFIX.get(entry.path.suffix.casefold(), "text-x-generic")
+    suffix = entry.path.suffix.casefold()
+    if suffix in _ICON_BY_SUFFIX:
+        return _ICON_BY_SUFFIX[suffix]
+    kind = media_kind(entry.path)
+    if kind:
+        return f"{kind}-x-generic"
+    return "text-x-generic"
 
 
 def is_image_path(path: Path) -> bool:

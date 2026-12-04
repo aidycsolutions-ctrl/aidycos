@@ -28,6 +28,7 @@ from .fs import (
     list_directory,
     list_trash,
     make_directory,
+    media_kind,
     move_entry,
     move_to_trash,
     parse_location,
@@ -621,6 +622,9 @@ class ExplorerWindow(Gtk.Window):
             ),
             Gtk.IconSize.DIALOG,
         )
+        if media_kind(path):
+            self.preview_meta.set_text(meta + "\nDoble clic para reproducir.")
+            return
         self.preview_meta.set_text(meta + "\nSin previsualización de imagen.")
 
     def _update_nav_buttons(self) -> None:
@@ -685,6 +689,12 @@ class ExplorerWindow(Gtk.Window):
         self._open_file(path)
 
     def _open_file(self, path: Path, app: Gio.AppInfo | None = None) -> None:
+        if app is None and self.mode != "trash" and media_kind(path):
+            from . import player  # GStreamer loads only when something plays
+
+            if player.available():
+                player.play(path, show_hidden=self.show_hidden)
+                return
         try:
             if app is not None:
                 launched = app.launch_uris([path.as_uri()], None)
@@ -966,7 +976,13 @@ class ExplorerWindow(Gtk.Window):
     def _popup(self, event: Gdk.EventButton) -> None:
         menu = Gtk.Menu()
         rows = self._selected_rows()
-        actions: list[tuple[str, object]] = [("Abrir", self._open_selected)]
+        is_media = (
+            len(rows) == 1
+            and not rows[0]["is_dir"]
+            and self.mode != "trash"
+            and media_kind(Path(str(rows[0]["path"]))) is not None
+        )
+        actions: list[tuple[str, object]] = [("Reproducir" if is_media else "Abrir", self._open_selected)]
         if len(rows) == 1 and not rows[0]["is_dir"]:
             actions.append(("Abrir con…", self._open_with_selected))
         if self.mode == "trash":
@@ -1371,6 +1387,18 @@ def _mounted_places() -> list[tuple[str, Path]]:
     return places
 
 
+def _quit_when_player_closes(*_args) -> None:
+    """Closing the explorer leaves an open player (music) running."""
+    import sys
+
+    player = sys.modules.get(f"{__package__}.player")
+    current = getattr(player, "_player", None) if player else None
+    if current is None:
+        Gtk.main_quit()
+    else:
+        current.connect("destroy", lambda *_a: Gtk.main_quit())
+
+
 def run(locations: list[str] | None = None) -> int:
     _install_style()
     mode, path, select = resolve_start(locations)
@@ -1378,7 +1406,7 @@ def run(locations: list[str] | None = None) -> int:
         path = Path.home()
         select = None
     window = ExplorerWindow(path, mode=mode, select=select)
-    window.connect("destroy", Gtk.main_quit)
+    window.connect("destroy", _quit_when_player_closes)
     window.show_all()
     Gtk.main()
     return 0

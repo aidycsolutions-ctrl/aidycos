@@ -14,6 +14,7 @@ from aidycexplorer.fs import (  # noqa: E402
     content_type_for,
     copy_entry,
     drop_sources,
+    format_clock,
     file_uris,
     gnome_copied_files_payload,
     human_size,
@@ -21,6 +22,8 @@ from aidycexplorer.fs import (  # noqa: E402
     list_directory,
     list_trash,
     make_directory,
+    media_kind,
+    media_playlist,
     move_to_trash,
     parse_location,
     paths_from_uris,
@@ -104,6 +107,27 @@ class ExplorerFsTests(unittest.TestCase):
             self.assertEqual(drop_sources([note], root), [])
             self.assertEqual(drop_sources([folder], folder), [])
             self.assertEqual(drop_sources([folder], folder / "dentro"), [])
+
+    def test_media_files_and_playlist(self) -> None:
+        self.assertEqual(media_kind(Path("cancion.MP3")), "audio")
+        self.assertEqual(media_kind(Path("peli.mkv")), "video")
+        self.assertIsNone(media_kind(Path("nota.txt")))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("b.mp3", "a.ogg", "c.mp4", "nota.txt", ".oculto.mp3"):
+                (root / name).write_bytes(b"")
+            (root / "carpeta.mp3").mkdir()
+            playlist, index = media_playlist(root / "b.mp3")
+            self.assertEqual([item.name for item in playlist], ["a.ogg", "b.mp3", "c.mp4"])
+            self.assertEqual(index, 1)
+        self.assertEqual(format_clock(65), "1:05")
+        self.assertEqual(format_clock(3725), "1:02:05")
+        self.assertEqual(format_clock(None), "--:--")
+
+    def test_installer_brings_player_codecs(self) -> None:
+        installer = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
+        for package in ("gstreamer1.0-gtk3", "gstreamer1.0-libav", "gir1.2-gstreamer-1.0"):
+            self.assertIn(package, installer)
 
     def test_copy_rename_and_refuse_invalid_names(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

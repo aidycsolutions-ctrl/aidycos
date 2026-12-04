@@ -1012,6 +1012,10 @@ install_aidycexplorer() {
   if ! dpkg-query -W -f='${db:Status-Status}' python3-gi 2>/dev/null | grep -qx 'installed'; then
     sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0
   fi
+  # Reproductor integrado: GStreamer, su widget GTK y los códecs comunes.
+  apt_install_missing gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
+    gstreamer1.0-gtk3 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+    gstreamer1.0-libav
   sudo install -d -m 0755 "${explorer_dir}/aidycexplorer" /usr/local/bin /usr/share/applications /etc/xdg
   sudo install -m 0644 "${ROOT}/packaging/aidycexplorer/aidycexplorer/"*.py "${explorer_dir}/aidycexplorer/"
   sudo install -m 0644 "${ROOT}/packaging/aidycexplorer/README.md" "${explorer_dir}/README.md"
