@@ -491,6 +491,17 @@ install_jugoo() {
   done
   sudo install -m 0755 "${ROOT}/packaging/aidyc/aidyc-wrapper" /usr/local/bin/aidyc
   sudo install -m 0755 "${ROOT}/scripts/aidycos-aidyc-autostart" /usr/local/bin/aidycos-aidyc-autostart
+  # Sonido de inicio de sesión: packaging/sounds/aidycsound.<ext> (reemplazable).
+  sudo install -m 0755 "${ROOT}/scripts/aidycos-login-sound" /usr/local/bin/aidycos-login-sound
+  sudo install -d -m 0755 /usr/share/sounds/aidycos
+  sudo rm -f /usr/share/sounds/aidycos/aidycsound.*
+  for sound_ext in oga ogg wav flac mp3; do
+    if [[ -f "${ROOT}/packaging/sounds/aidycsound.${sound_ext}" ]]; then
+      sudo install -m 0644 "${ROOT}/packaging/sounds/aidycsound.${sound_ext}" \
+        "/usr/share/sounds/aidycos/aidycsound.${sound_ext}"
+      break
+    fi
+  done
   sudo install -m 0755 "${ROOT}/packaging/aidyc/aidyc-window-brand.py" /usr/local/libexec/aidycos/aidyc-window-brand.py
   refresh_icon_cache sudo /usr/share/icons/hicolor
   refresh_icon_cache user "${HOME}/.local/share/icons/hicolor"
@@ -1200,6 +1211,7 @@ exec-once = /usr/bin/thunar --daemon
 exec-once = /usr/local/bin/aidycos-download-dir ensure
 exec-once = /usr/local/bin/aidycos-download-dir watch
 exec-once = /usr/local/bin/aidycos-aidyc-autostart
+exec-once = /usr/local/bin/aidycos-login-sound
 EOF
   printf 'exec-once = %s\n' "${POLKIT_AGENT}" >>"${HYPR_AIDYCOS_CONF}"
 else
@@ -1276,6 +1288,7 @@ else
   grep -qF 'exec-once = /usr/local/bin/aidycos-download-dir ensure' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qF 'exec-once = /usr/local/bin/aidycos-download-dir watch' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qF 'exec-once = /usr/local/bin/aidycos-aidyc-autostart' "${HYPR_AIDYCOS_CONF}" || missing=1
+  grep -qF 'exec-once = /usr/local/bin/aidycos-login-sound' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qE '^[[:space:]]*env[[:space:]]*=[[:space:]]*XDG_CURRENT_DESKTOP,' "${HYPR_AIDYCOS_CONF}" \
     || grep -qE '^[[:space:]]*env[[:space:]]*=[[:space:]]*XDG_CURRENT_DESKTOP,' "${HYPR_CONF}" 2>/dev/null \
     || missing=1
@@ -1373,6 +1386,9 @@ EOF
     fi
     if ! grep -qF 'exec-once = /usr/local/bin/aidycos-aidyc-autostart' "${HYPR_AIDYCOS_CONF}"; then
       printf 'exec-once = /usr/local/bin/aidycos-aidyc-autostart\n' >>"${HYPR_AIDYCOS_CONF}"
+    fi
+    if ! grep -qF 'exec-once = /usr/local/bin/aidycos-login-sound' "${HYPR_AIDYCOS_CONF}"; then
+      printf 'exec-once = /usr/local/bin/aidycos-login-sound\n' >>"${HYPR_AIDYCOS_CONF}"
     fi
   fi
 fi

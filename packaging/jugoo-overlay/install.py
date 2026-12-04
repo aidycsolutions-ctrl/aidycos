@@ -1772,6 +1772,34 @@ def install_aidyc_autostart(root: Path) -> None:
     schema.write_text(schema_text, encoding="utf-8")
 
 
+def install_login_sound(root: Path) -> None:
+    """Configuraciones → General: sonido aidycsound al iniciar sesión."""
+    schema = root / "shell/settings/schema.py"
+    schema_text = schema.read_text(encoding="utf-8")
+    if 'key="general.sonido_inicio_sesion"' in schema_text:
+        return
+    setting = '''        SettingDef(
+            key="general.sonido_inicio_sesion",
+            category=CategoryId.GENERAL,
+            label="Sonido al iniciar sesión",
+            description="Reproduce el sonido de AidyCOS al entrar al escritorio.",
+            value_type="bool",
+            default=True,
+            apply=APPLY_LIVE,
+            tier="A",
+            section="Sonido",
+        ),
+'''
+    anchor = "    )\n\n\ndef settings_by_key"
+    if anchor not in schema_text:
+        raise SystemExit(f"No se pudo registrar general.sonido_inicio_sesion: {schema}")
+    schema_text = schema_text.replace(anchor, setting + anchor, 1)
+    backup = schema.with_suffix(schema.suffix + ".aidycos-backup")
+    if not backup.exists():
+        shutil.copy2(schema, backup)
+    schema.write_text(schema_text, encoding="utf-8")
+
+
 def install_bar_position(root: Path) -> None:
     """Configuraciones → Barra → Posición (arriba / abajo / izquierda / derecha)."""
     overlay = Path(__file__).parent / "shell"
@@ -2415,6 +2443,7 @@ def main() -> None:
     install_desktop_icons(root)
     install_applications_menu(root)
     install_aidyc_autostart(root)
+    install_login_sound(root)
     install_keyboard_cat(root)
     install_host_identity(root)
     install_stats_fan_tooltip(root)

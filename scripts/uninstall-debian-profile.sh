@@ -395,6 +395,7 @@ remove_system_binaries() {
     /usr/local/bin/aidycos-onlyoffice \
     /usr/local/bin/aidycos-cajon \
     /usr/local/bin/aidycos-aidyc-autostart \
+    /usr/local/bin/aidycos-login-sound \
     /usr/local/bin/aidycos-download-dir \
     /usr/local/bin/aidycos-prefer-external-display \
     /usr/local/bin/aidycos-numlock \
@@ -406,6 +407,7 @@ remove_system_binaries() {
     remove_path "$(sys "${path}")"
   done
   remove_path "$(sys /usr/local/libexec/aidycos)"
+  remove_path "$(sys /usr/share/sounds/aidycos)"
   remove_path "$(sys /usr/share/applications/aidychat.desktop)"
   remove_path "$(sys /usr/share/applications/aidyship.desktop)"
   remove_path "$(sys /usr/share/applications/aidycalc.desktop)"
