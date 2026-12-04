@@ -142,6 +142,73 @@ def _apply_workspace_icon_files() -> None:
     workspace.WorkspaceApplicationIcon.__init__ = __init__
 
 
+def _apply_workspace_icon_click() -> None:
+    """Click a program icon in the desktop pill → show that window.
+
+    Each desktop in the pill is a ``Gtk.Button``. GTK3 buttons keep an
+    input-only window *above* their children, so the per-program
+    ``WorkspaceApplicationIcon`` never receives the click: the button's
+    ``clicked`` always wins and only switches desktop. Look up which icon sits
+    under the pointer when the button is clicked and send the taskbar "focus"
+    action for it (``ventanas focus``: go to its desktop, restore if minimized,
+    raise). Clicks on the dot or between icons still just switch desktop.
+    """
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    import shell.widgets.barra.workspace as workspace
+
+    def _icon_at(button: Gtk.Widget, event: object):
+        icons_box = getattr(button, "_icons", None)
+        content = getattr(button, "_content", None)
+        if icons_box is None or not icons_box.get_mapped():
+            return None
+        if content is not None and content.get_visible_child() is not icons_box:
+            return None
+        source = Gtk.get_event_widget(event)
+        has_coords, event_x, event_y = event.get_coords()
+        if source is None or not has_coords:
+            return None
+        point = source.translate_coordinates(button, int(event_x), int(event_y))
+        if point is None:
+            return None
+        pointer_x, _pointer_y = point
+        for child in icons_box.get_children():
+            if not isinstance(child, workspace.WorkspaceApplicationIcon):
+                continue
+            if not child.get_mapped():
+                continue
+            origin = child.translate_coordinates(button, 0, 0)
+            if origin is None:
+                continue
+            width = child.get_allocation().width
+            # Whole pill height counts: the icons are small, the pill is not.
+            if origin[0] <= pointer_x < origin[0] + width:
+                return child
+        return None
+
+    original_activate = workspace.WorkspaceButton._activate
+
+    def _activate(self, *args) -> None:
+        try:
+            event = Gtk.get_current_event()
+            icon = _icon_at(self, event) if event is not None else None
+        except Exception as error:  # noqa: BLE001
+            print(f"aidycos: workspace icon hit-test failed: {error}", flush=True)
+            icon = None
+        address = getattr(icon, "_window_address", "") if icon is not None else ""
+        if address:
+            self._on_window_activate(self.workspace_id, address)
+            return
+        original_activate(self, *args)
+
+    # Patched before Jugoo builds the bar, so ``connect("clicked", self._activate)``
+    # binds this version.
+    workspace.WorkspaceButton._activate = _activate
+
+
 def _apply_active_window_icons() -> None:
     """Avoid emoji tofu and blank app icons in the left active-window block.
 
@@ -353,6 +420,11 @@ try:
     _apply_workspace_icon_files()
 except Exception as error:  # noqa: BLE001
     print(f"aidycos: workspace icon files skipped: {error}", flush=True)
+
+try:
+    _apply_workspace_icon_click()
+except Exception as error:  # noqa: BLE001
+    print(f"aidycos: workspace icon click skipped: {error}", flush=True)
 
 try:
     _apply_active_window_icons()
