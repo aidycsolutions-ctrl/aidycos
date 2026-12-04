@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Region screenshot → clipboard, then ask whether to save the file.
+# If no region is selected (Esc / cancel), capture the full screen instead.
 # Losing focus on the save dialog counts as “No guardar”.
 set -euo pipefail
 
 tmp="$(mktemp --suffix=.png)"
 trap 'rm -f "${tmp}"' EXIT
 
-geometry="$(slurp)"
-grim -g "${geometry}" "${tmp}"
+geometry=""
+if geometry="$(slurp 2>/dev/null)" && [[ -n "${geometry}" ]]; then
+  grim -g "${geometry}" "${tmp}"
+else
+  grim "${tmp}"
+fi
 wl-copy --type image/png <"${tmp}"
 
 _active_window_json() {
