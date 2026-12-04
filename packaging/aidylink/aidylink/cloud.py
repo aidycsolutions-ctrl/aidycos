@@ -101,9 +101,17 @@ class AidyChatBridge:
             raise RuntimeError(f"AidyChat HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"AidyChat network: {exc.reason}") from exc
+        except (OSError, ValueError) as exc:
+            # urllib lets read timeouts and dropped connections (RemoteDisconnected,
+            # ConnectionResetError, TimeoutError) escape unwrapped. Callers only
+            # expect RuntimeError, so a raw one used to kill the background poll.
+            raise RuntimeError(f"AidyChat network: {exc}") from exc
         if not raw:
             return {}
-        parsed = json.loads(raw)
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            raise RuntimeError("AidyChat respondió algo que no es JSON") from exc
         return parsed if isinstance(parsed, dict) else {"data": parsed}
 
     def list_chats(self) -> list[dict[str, Any]]:
@@ -133,6 +141,15 @@ class AidyChatBridge:
         return self._request(
             "GET", f"/api/chats/{int(chat_id)}/messages", query={"since_id": since_id}
         )
+
+    def mark_read(self, chat_id: int) -> dict[str, Any]:
+        """Mark every message the other person sent in ``chat_id`` as read.
+
+        The server only marks messages *delivered* when they are fetched; read
+        receipts, the unread badge and ``/api/users/new-messages`` all wait for
+        this call, which the web client makes when a conversation is opened.
+        """
+        return self._request("POST", f"/api/chats/{int(chat_id)}/read", data={})
 
     def send_chat_message(
         self,
@@ -382,9 +399,14 @@ class AidyChatBridge:
         try:
             status = self._request("GET", "/api/users/new-messages")
         except RuntimeError as exc:
-            LOGGER.debug("cloud poll: %s", exc)
+            self._report_poll_error(str(exc))
             return []
+        self._report_poll_error("")
         if not status.get("has_new"):
+            # Everything is read: the next unread message must notify even if it
+            # repeats the previous text ("ok", "listo"...).
+            self._last_poll_fingerprint = ""
+            self._last_poll_count = 0
             return []
         last = status.get("last_message") or {}
         preview = str(last.get("preview") or "")
@@ -397,10 +419,20 @@ class AidyChatBridge:
                 preview,
             ]
         )
-        # has_new can stay true across polls — only surface each payload once.
-        if fingerprint and fingerprint == getattr(self, "_last_poll_fingerprint", ""):
-            return []
+        try:
+            count = int(status.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        previous = getattr(self, "_last_poll_fingerprint", "")
+        previous_count = getattr(self, "_last_poll_count", 0)
         self._last_poll_fingerprint = fingerprint
+        self._last_poll_count = count
+        # has_new stays true across polls — only surface each payload once. The
+        # server sends no message id, so the same latest text with a higher
+        # unread count is a new message ("ok" twice); a lower count only means
+        # another conversation was read.
+        if fingerprint == previous and count <= previous_count:
+            return []
         msg = LinkMessage.create(
             from_id=f"cloud:{last.get('chat_id') or 'unknown'}",
             from_name=sender,
@@ -411,14 +443,39 @@ class AidyChatBridge:
         )
         return [msg]
 
-    async def poll_loop(self, interval: float, on_batch: Callable[[list[LinkMessage]], None]) -> None:
+    def _report_poll_error(self, error: str) -> None:
+        """Log poll failures once per distinct cause so journalctl shows them."""
+        previous = getattr(self, "_last_poll_error", "")
+        if error == previous:
+            return
+        self._last_poll_error = error
+        if error:
+            LOGGER.warning("cloud poll falló (se reintenta): %s", error)
+        elif previous:
+            LOGGER.info("cloud poll recuperado")
+
+    async def poll_loop(
+        self,
+        interval: float,
+        on_batch: Callable[[list[LinkMessage]], None],
+        *,
+        before_poll: Callable[[], None] | None = None,
+    ) -> None:
         import asyncio
 
         while True:
-            if self.enabled:
-                batch = await asyncio.to_thread(self.poll_once)
-                if batch:
-                    on_batch(batch)
+            try:
+                if before_poll is not None:
+                    before_poll()
+                if self.enabled:
+                    batch = await asyncio.to_thread(self.poll_once)
+                    if batch:
+                        on_batch(batch)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # One bad cycle must never end background notifications.
+                LOGGER.exception("cloud poll: ciclo fallido, se reintenta")
             await asyncio.sleep(interval)
 
 

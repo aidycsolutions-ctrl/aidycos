@@ -15,12 +15,13 @@ from typing import Any
 from .cloud import AidyChatBridge
 from .config import LinkConfig, load_config, save_config
 from .discovery import DiscoveryService
+from .focus import focused_chat_id
 from .lan import LanTransport
 from .messages import LinkMessage
 from .mobile_gateway import MobileGateway
 from .notify import notify
 from .pairing import PairingService
-from .paths import control_socket_path, data_dir, runtime_dir, runtime_dir
+from .paths import config_path, control_socket_path, data_dir, runtime_dir
 from .router import MessageRouter
 
 LOGGER = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ class AidylinkDaemon:
         self._media_dir.mkdir(parents=True, exist_ok=True)
         self._mobile_fanout_task: asyncio.Task | None = None
         self._last_cloud_notify_key = ""
+        self._config_mtime = self._read_config_mtime()
 
     async def _on_pair_ask(self, body: dict[str, Any], peer_host: str) -> dict[str, Any]:
         name = str(body.get("display_name") or peer_host or "PC")
@@ -103,16 +105,51 @@ class AidylinkDaemon:
         LOGGER.info("lan msg from %s: %s", message.from_name, preview[:80])
         self._schedule_mobile_fanout(message)
 
+    @staticmethod
+    def _read_config_mtime() -> float:
+        try:
+            return config_path().stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def _reload_cloud_config(self) -> None:
+        """Pick up a login, logout or new token saved by the AidyChat window.
+
+        The daemon starts 20 s after the session. If the user signs in later,
+        or the window renews the token, the old copy here would never poll (or
+        poll with a revoked token) and background notifications stay silent.
+        """
+        mtime = self._read_config_mtime()
+        if not mtime or mtime == getattr(self, "_config_mtime", 0.0):
+            return
+        self._config_mtime = mtime
+        fresh = load_config()
+        if fresh is None:
+            return
+        before = (self.cfg.cloud.enabled, self.cfg.cloud.base_url, self.cfg.cloud.bearer_token)
+        self.cfg.cloud = fresh.cloud
+        after = (fresh.cloud.enabled, fresh.cloud.base_url, fresh.cloud.bearer_token)
+        if before != after:
+            self.cloud._self_user_id = fresh.cloud.peer_user_ids.get("self")
+            self.cloud._last_poll_fingerprint = ""
+            self.cloud._last_poll_count = 0
+            LOGGER.info(
+                "cloud config recargada: enabled=%s base=%s",
+                fresh.cloud.enabled,
+                fresh.cloud.base_url,
+            )
+
     def _on_cloud_batch(self, batch: list[LinkMessage]) -> None:
         fresh: list[LinkMessage] = []
+        reading = focused_chat_id()
         for message in batch:
             self._persist(message)
-            key = f"{message.from_id}|{message.display_text() or ''}"
-            if key and key == getattr(self, "_last_cloud_notify_key", ""):
-                continue
-            self._last_cloud_notify_key = key
-            fresh.append(message)
             self._schedule_mobile_fanout(message)
+            # The bridge already surfaces each new message once. The window
+            # marks the open conversation read; don't pop a bubble over it.
+            if reading and _cloud_chat_id(message.from_id) == reading:
+                continue
+            fresh.append(message)
         if not fresh:
             return
         by_conversation: dict[str, LinkMessage] = {}
@@ -317,13 +354,21 @@ class AidylinkDaemon:
                 uid = await asyncio.to_thread(self.cloud.refresh_self_id)
                 if uid is not None:
                     save_config(self.cfg)
+                    self._config_mtime = self._read_config_mtime()
                     LOGGER.info("cloud self user_id=%s", uid)
             except Exception as exc:
                 LOGGER.warning("cloud init: %s", exc)
-            asyncio.create_task(
-                self.cloud.poll_loop(self.cfg.cloud.poll_seconds, self._on_cloud_batch),
-                name="aidylink-cloud-poll",
-            )
+        else:
+            LOGGER.info("cloud sin sesión: esperando inicio de sesión en AidyChat")
+        # Always run: the loop idles until a login lands in config.json.
+        self._cloud_task = asyncio.create_task(
+            self.cloud.poll_loop(
+                self.cfg.cloud.poll_seconds,
+                self._on_cloud_batch,
+                before_poll=self._reload_cloud_config,
+            ),
+            name="aidylink-cloud-poll",
+        )
 
         LOGGER.info(
             "AidyLink up as %s (%s) team=%s lan=%s",

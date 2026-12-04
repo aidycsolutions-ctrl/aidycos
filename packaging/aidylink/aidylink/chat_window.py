@@ -26,6 +26,7 @@ try:
 except (ImportError, ValueError):  # GStreamer WebRTC is an optional desktop add-on.
     NativeCall = None  # type: ignore[assignment,misc]
 from .config import LinkConfig, load_config, save_config
+from .focus import clear_focused_chat, write_focused_chat
 from .native_auth import start_google_login
 from .branding import apply_aidychat_branding
 from .paths import data_dir
@@ -100,6 +101,12 @@ class AidyChatWindow(Gtk.Window):
         self._hide_store = ChatHideStore(data_dir() / "hidden-messages.json")
         self._inflight = 0
         self._load_gen = 0
+        # Conversations with messages the user has not seen yet (window was
+        # not focused when they arrived) and mark-read calls in flight.
+        self._unread_waiting: set[int] = set()
+        self._marking_read: set[int] = set()
+        self._refreshing_chats = False
+        self._ticks = 0
         self._local_devices_window: Gtk.Window | None = None
         self._recorder: subprocess.Popen[bytes] | None = None
         self._record_path: Path | None = None
@@ -174,6 +181,7 @@ class AidyChatWindow(Gtk.Window):
         self._show_empty_conversation()
         self.connect("key-press-event", self._on_window_paste)
         self.connect("destroy", self._on_destroy)
+        self.connect("notify::is-active", self._on_active_changed)
         self.refresh_chats()
         GLib.timeout_add_seconds(2, self._tick)
 
@@ -224,9 +232,13 @@ class AidyChatWindow(Gtk.Window):
             # Don't hit check-session + disk on every sidebar refresh.
             return self.bridge.list_chats()
 
+        if self._refreshing_chats:
+            return
+        self._refreshing_chats = True
         self._call(fetch, self._chats_loaded)
 
     def _chats_loaded(self, chats: Any, error: Exception | None) -> None:
+        self._refreshing_chats = False
         if error:
             self.sidebar_status.set_text(f"Sin conexión: {error}")
             return
@@ -252,7 +264,25 @@ class AidyChatWindow(Gtk.Window):
                 else:
                     continue
             normalized.append(item)
+        signature = [
+            (
+                chat["chat_id"],
+                str(chat.get("username") or chat.get("contact_name") or ""),
+                str(chat.get("last_message") or ""),
+                int(chat.get("unread_count") or 0),
+            )
+            for chat in normalized
+        ]
+        unchanged = (
+            signature == getattr(self, "_chats_signature", None)
+            and not pending_chat_id
+            and bool(self.chat_list.get_children())
+        )
+        self._chats_signature = signature
         self._chats = normalized
+        if unchanged:
+            # Periodic refresh with nothing new: keep rows, scroll and selection.
+            return
         self.sidebar_status.set_text(f"{len(self._chats)} conversaciones · AidyChat")
         # Preserve selection without destroying the open conversation pane.
         previous = self.chat_list.get_selected_row()
@@ -292,6 +322,9 @@ class AidyChatWindow(Gtk.Window):
             if chat["chat_id"] == active_id or chat["chat_id"] == previous_id:
                 selected = row
         self.chat_list.show_all()
+        # show_all() makes every row visible again; keep the search filter.
+        if self.search.get_text():
+            self._filter_chats()
         if pending_chat_id:
             pending_row = next(
                 (
@@ -601,6 +634,21 @@ class AidyChatWindow(Gtk.Window):
             self._append_message(msg, my_id)
             shown += 1
             fresh += 1
+        incoming_unread = any(
+            isinstance(msg, dict)
+            and int(msg.get("sender_id") or 0) != my_id
+            and not msg.get("is_read")
+            for msg in messages
+        )
+        if initial and int(self._active_chat.get("unread_count") or 0) > 0:
+            incoming_unread = True
+        if incoming_unread:
+            # Opening the conversation is reading it. Later messages count as
+            # read only while the window has focus; otherwise wait for it.
+            if initial or self.is_active():
+                self._mark_read(chat_id)
+            else:
+                self._unread_waiting.add(chat_id)
         name = str(self._active_chat.get("username") or "chat")
         if initial:
             self.sidebar_status.set_text(
@@ -1651,15 +1699,62 @@ class AidyChatWindow(Gtk.Window):
         except Exception as exc:
             self.sidebar_status.set_text(f"No se pudo abrir conversación: {exc}")
 
+    def _mark_read(self, chat_id: int) -> None:
+        """Tell AidyChat the open conversation was read (badge, ticks, alerts)."""
+        if not chat_id or chat_id in self._marking_read:
+            return
+        self._unread_waiting.discard(chat_id)
+        self._marking_read.add(chat_id)
+        self._call(
+            lambda: self.bridge.mark_read(chat_id),
+            lambda _result, error: self._read_marked(chat_id, error),
+        )
+
+    def _read_marked(self, chat_id: int, error: Exception | None) -> None:
+        self._marking_read.discard(chat_id)
+        if error:
+            # Try again on the next message or focus change.
+            self._unread_waiting.add(chat_id)
+            return
+        for chat in self._chats:
+            if int(chat.get("chat_id") or 0) == chat_id:
+                chat["unread_count"] = 0
+        if self._active_chat and int(self._active_chat.get("chat_id") or 0) == chat_id:
+            self._active_chat["unread_count"] = 0
+        self.refresh_chats()
+
+    def _active_chat_id(self) -> int:
+        if not self._active_chat:
+            return 0
+        return int(self._active_chat.get("chat_id") or 0)
+
+    def _on_active_changed(self, *_args: object) -> None:
+        chat_id = self._active_chat_id()
+        if self.is_active() and chat_id:
+            write_focused_chat(chat_id)
+            if chat_id in self._unread_waiting:
+                self._mark_read(chat_id)
+        else:
+            clear_focused_chat()
+
     def _tick(self) -> bool:
         # Poll lightly; never block sends/loads with a global busy gate.
+        self._ticks += 1
+        chat_id = self._active_chat_id()
+        if self.is_active() and chat_id:
+            # Lets the daemon skip notifications for the chat on screen.
+            write_focused_chat(chat_id)
         if self._active_chat and self._inflight < 3:
             self._load_messages()
+        if self._ticks % 5 == 0 and self._inflight < 3:
+            # Unread badges and new conversations from other contacts.
+            self.refresh_chats()
         if self.call_engine is not None:
             self.call_engine.check_incoming()
         return True
 
     def _on_destroy(self, *_args: object) -> None:
+        clear_focused_chat()
         if self._recorder:
             self._recorder.terminate()
         if self.call_engine is not None and self.call_engine.call is not None:

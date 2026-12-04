@@ -62,6 +62,18 @@ systemctl --user status aidylink.service
 journalctl --user -u aidylink.service -b
 ```
 
+El daemon relee `~/.config/aidylink/config.json` en cada consulta: iniciar
+sesión o renovar el token en la ventana activa los avisos sin reiniciarlo. Un
+fallo de red no detiene las consultas; el journal muestra una línea
+`cloud poll falló (se reintenta): …` con la causa (por ejemplo `HTTP 401`
+cuando hay que volver a iniciar sesión). No aparece aviso del chat que tienes
+abierto y enfocado en la ventana.
+
+Al abrir una conversación, AidyChat la marca como leída en el servidor
+(`POST /api/chats/<id>/read`): desaparece el contador verde, el remitente ve
+los ticks de leído y deja de llegar el aviso. Los mensajes que llegan con la
+ventana sin foco se marcan cuando vuelves a ella.
+
 Con una cuenta AidyChat vinculada, `aidylink ui` abre la nueva ventana nativa
 GTK: conversaciones a la izquierda, mensajes, búsqueda, adjuntos e imágenes en
 el chat, grabación de notas de voz, llamadas de voz/vídeo y botón de
