@@ -1,14 +1,38 @@
 #!/usr/bin/env bash
-# Region screenshot → clipboard, then ask whether to save the file.
-# If no region is selected (Esc / cancel), capture the full screen instead.
+# Ask full screen vs region, capture → clipboard, then ask whether to save.
 # Losing focus on the save dialog counts as “No guardar”.
 set -euo pipefail
 
 tmp="$(mktemp --suffix=.png)"
 trap 'rm -f "${tmp}"' EXIT
 
-geometry=""
-if geometry="$(slurp 2>/dev/null)" && [[ -n "${geometry}" ]]; then
+choose_mode() {
+  # OK → full screen; extra button → region; Cancel → abort.
+  local choice status
+  set +e
+  choice="$(
+    zenity --question \
+      --title="Captura de pantalla" \
+      --text="¿Qué quieres capturar?" \
+      --ok-label="Pantalla completa" \
+      --extra-button="Seleccionar región" \
+      --cancel-label="Cancelar" 2>/dev/null
+  )"
+  status=$?
+  set -e
+  if [[ "${status}" -eq 0 ]]; then
+    printf '%s\n' "full"
+  elif [[ "${choice}" == "Seleccionar región" ]]; then
+    printf '%s\n' "region"
+  else
+    return 1
+  fi
+}
+
+mode="$(choose_mode)" || exit 0
+
+if [[ "${mode}" == "region" ]]; then
+  geometry="$(slurp)" || exit 0
   grim -g "${geometry}" "${tmp}"
 else
   grim "${tmp}"
