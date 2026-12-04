@@ -189,6 +189,39 @@ def move_entry(src: Path, dest_dir: Path) -> Path:
     return dest
 
 
+def paths_from_uris(uris: list[str]) -> list[Path]:
+    """Local paths from a text/uri-list drop; other schemes are skipped."""
+    paths: list[Path] = []
+    for raw in uris:
+        uri = raw.strip()
+        if not uri or uri.startswith("#"):
+            continue
+        parsed = urllib.parse.urlparse(uri)
+        if parsed.scheme == "file" and parsed.netloc in {"", "localhost"}:
+            paths.append(Path(urllib.parse.unquote(parsed.path)))
+        elif not parsed.scheme and uri.startswith("/"):
+            paths.append(Path(uri))
+    return paths
+
+
+def drop_sources(sources: list[Path], dest_dir: Path) -> list[Path]:
+    """The dragged items worth moving or copying into dest_dir.
+
+    Drops onto the folder an item already lives in, onto the item itself or
+    into one of its own subfolders do nothing.
+    """
+    dest_dir = Path(dest_dir)
+    kept: list[Path] = []
+    for src in sources:
+        src = Path(src)
+        if src.parent == dest_dir or src == dest_dir:
+            continue
+        if src.is_dir() and not src.is_symlink() and _contains(src, dest_dir):
+            continue
+        kept.append(src)
+    return kept
+
+
 def rename_entry(src: Path, new_name: str) -> Path:
     src = Path(src)
     name = validate_name(new_name)

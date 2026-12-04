@@ -16,6 +16,7 @@ from .fs import (
     copy_entry,
     delete_path,
     delete_trash_item,
+    drop_sources,
     format_mtime,
     human_size,
     icon_name_for,
@@ -25,6 +26,7 @@ from .fs import (
     move_entry,
     move_to_trash,
     parse_location,
+    paths_from_uris,
     rename_entry,
     resolve_start,
     restore_trash,
@@ -87,13 +89,27 @@ class ExplorerWindow(Gtk.Window):
         self._pending_select = select
         self._sort = "name"
         self._sort_desc = False
+        self._press_path: Gtk.TreePath | None = None
+        self._drop_dest: Path | str | None = None
 
         self.store = Gtk.ListStore(str, str, str, str, str, bool, str, str)
         self.view = Gtk.TreeView(model=self.store)
         self.view.set_headers_clickable(True)
         self.view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
         self.view.connect("row-activated", self._on_activated)
+        # The drag source must be set before our own button-press handler so
+        # it still sees presses we keep away from the tree view.
+        self._setup_drag_source()
         self.view.connect("button-press-event", self._on_button_press)
+        self.view.connect("button-release-event", self._on_button_release)
+        self.view.connect("drag-begin", self._on_drag_begin)
+        self.view.connect("drag-data-get", self._on_drag_data_get)
+        self.view.connect("drag-end", self._on_drag_end)
+        self.view.drag_dest_set(0, [], Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.view.drag_dest_add_uri_targets()
+        self.view.connect("drag-motion", self._on_view_drag_motion)
+        self.view.connect("drag-drop", self._on_view_drag_drop)
+        self.view.connect("drag-data-received", self._on_drop_received)
         self.view.get_selection().connect("changed", lambda *_args: self._update_status())
 
         for title, column_id, sort_key, expand in (
@@ -122,6 +138,12 @@ class ExplorerWindow(Gtk.Window):
         self.places.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.places.set_activate_on_single_click(True)
         self.places.connect("row-activated", self._on_place)
+        self.places.drag_dest_set(0, [], Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.places.drag_dest_add_uri_targets()
+        self.places.connect("drag-motion", self._on_places_drag_motion)
+        self.places.connect("drag-leave", lambda *_a: self.places.drag_unhighlight_row())
+        self.places.connect("drag-drop", self._on_places_drag_drop)
+        self.places.connect("drag-data-received", self._on_drop_received)
         side_scroll = Gtk.ScrolledWindow()
         side_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         side_scroll.add(self.places)
@@ -199,6 +221,7 @@ class ExplorerWindow(Gtk.Window):
         self.mode = mode
         self.current = path
         self._pending_select = select
+        self._setup_drag_source()
         self._reload()
         self._update_nav_buttons()
 
@@ -402,6 +425,16 @@ class ExplorerWindow(Gtk.Window):
         self.places.unselect_all()
 
     def _on_button_press(self, widget: Gtk.TreeView, event: Gdk.EventButton) -> bool:
+        self._press_path = None
+        modifiers = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
+        if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS and not (event.state & modifiers):
+            # Pressing on a row of a multi-selection starts a drag of all of
+            # them; only a plain click (release without drag) narrows it.
+            found = widget.get_path_at_pos(int(event.x), int(event.y))
+            selection = widget.get_selection()
+            if found is not None and selection.count_selected_rows() > 1 and selection.path_is_selected(found[0]):
+                self._press_path = found[0]
+                return True
         if event.button != 3:
             return False
         found = widget.get_path_at_pos(int(event.x), int(event.y))
@@ -413,6 +446,183 @@ class ExplorerWindow(Gtk.Window):
                 selection.select_path(tree_path)
         self._popup(event)
         return True
+
+    # --- Arrastrar y soltar -------------------------------------------------
+
+    def _setup_drag_source(self) -> None:
+        actions = Gdk.DragAction.COPY
+        if self.mode != "trash":
+            actions |= Gdk.DragAction.MOVE | Gdk.DragAction.LINK
+        self.view.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], actions)
+        self.view.drag_source_add_uri_targets()
+
+    def _on_button_release(self, widget: Gtk.TreeView, event: Gdk.EventButton) -> bool:
+        if self._press_path is None or event.button != 1:
+            return False
+        selection = widget.get_selection()
+        selection.unselect_all()
+        selection.select_path(self._press_path)
+        widget.set_cursor(self._press_path, None, False)
+        self._press_path = None
+        return True
+
+    def _on_drag_begin(self, _widget: Gtk.TreeView, context: Gdk.DragContext) -> None:
+        self._press_path = None
+        rows = self._selected_rows()
+        if len(rows) == 1:
+            iterator = self.store.get_iter_first()
+            icon = "text-x-generic"
+            while iterator is not None:
+                if Path(self.store.get_value(iterator, 4)) == rows[0]["path"]:
+                    icon = self.store.get_value(iterator, 0)
+                    break
+                iterator = self.store.iter_next(iterator)
+        else:
+            icon = "edit-copy"
+        Gtk.drag_set_icon_name(context, icon, 0, 0)
+
+    def _on_drag_data_get(self, widget, _context, data: Gtk.SelectionData, _info, _time) -> None:
+        uris = [Path(str(row["path"])).as_uri() for row in self._selected_rows()]
+        data.set_uris(uris)
+        widget.stop_emission_by_name("drag-data-get")
+
+    def _on_drag_end(self, _widget, context: Gdk.DragContext) -> None:
+        # Another program may have moved the files away; show what is left.
+        if context.get_selected_action() == Gdk.DragAction.MOVE:
+            self._reload()
+
+    def _drop_action(self, context: Gdk.DragContext, *, move_only: bool = False) -> Gdk.DragAction:
+        offered = context.get_actions()
+        if move_only:
+            return Gdk.DragAction.MOVE if offered & Gdk.DragAction.MOVE else Gdk.DragAction(0)
+        if Gtk.drag_get_source_widget(context) is not None:
+            # Inside AidyCExplorer: move by default, Ctrl copies.
+            wanted = Gdk.DragAction.COPY if self._ctrl_held(context) else Gdk.DragAction.MOVE
+        else:
+            wanted = context.get_suggested_action() or Gdk.DragAction.COPY
+        if offered & wanted:
+            return wanted
+        for fallback in (Gdk.DragAction.COPY, Gdk.DragAction.MOVE):
+            if offered & fallback:
+                return fallback
+        return Gdk.DragAction(0)
+
+    def _ctrl_held(self, context: Gdk.DragContext) -> bool:
+        window = self.get_window()
+        device = context.get_device()
+        if window is None or device is None:
+            return False
+        try:
+            mask = window.get_device_position(device)[3]
+        except Exception:
+            return False
+        return bool(mask & Gdk.ModifierType.CONTROL_MASK)
+
+    def _view_drop_target(self, x: int, y: int) -> tuple[Path, Gtk.TreePath | None]:
+        found = self.view.get_dest_row_at_pos(x, y)
+        if found is not None:
+            tree_path = found[0]
+            iterator = self.store.get_iter(tree_path)
+            if self.store.get_value(iterator, 5):
+                return Path(self.store.get_value(iterator, 4)), tree_path
+        return self.current, None
+
+    def _on_view_drag_motion(self, widget: Gtk.TreeView, context, x: int, y: int, time: int) -> bool:
+        action = Gdk.DragAction(0)
+        tree_path = None
+        if self.mode != "trash":
+            _dest, tree_path = self._view_drop_target(x, y)
+            internal = Gtk.drag_get_source_widget(context) is widget
+            if internal and (tree_path is None or widget.get_selection().path_is_selected(tree_path)):
+                tree_path = None  # same folder, or onto itself: nothing to do
+            else:
+                action = self._drop_action(context)
+        if tree_path is not None:
+            widget.set_drag_dest_row(tree_path, Gtk.TreeViewDropPosition.INTO_OR_AFTER)
+        else:
+            widget.set_drag_dest_row(None, Gtk.TreeViewDropPosition.BEFORE)
+        Gdk.drag_status(context, action, time)
+        return True
+
+    def _request_drop_data(self, widget: Gtk.Widget, context, time: int) -> bool:
+        target = widget.drag_dest_find_target(context, None)
+        if self._drop_dest is None or target is None or target.name() == "NONE":
+            Gtk.drag_finish(context, False, False, time)
+            return True
+        widget.drag_get_data(context, target, time)
+        return True
+
+    def _on_view_drag_drop(self, widget: Gtk.TreeView, context, x: int, y: int, time: int) -> bool:
+        self._drop_dest = None if self.mode == "trash" else self._view_drop_target(x, y)[0]
+        return self._request_drop_data(widget, context, time)
+
+    def _place_drop_target(self, y: int) -> Path | str | None:
+        row = self.places.get_row_at_y(y)
+        kind = str(getattr(row, "place_kind", "")) if row is not None else ""
+        if kind == "trash":
+            return "trash"
+        if kind.startswith("path:"):
+            return Path(kind.removeprefix("path:"))
+        return None
+
+    def _on_places_drag_motion(self, widget: Gtk.ListBox, context, _x: int, y: int, time: int) -> bool:
+        target = self._place_drop_target(y)
+        action = Gdk.DragAction(0)
+        if target is not None:
+            action = self._drop_action(context, move_only=target == "trash")
+        row = widget.get_row_at_y(y)
+        if action and row is not None:
+            widget.drag_highlight_row(row)
+        else:
+            widget.drag_unhighlight_row()
+        Gdk.drag_status(context, action, time)
+        return True
+
+    def _on_places_drag_drop(self, widget: Gtk.ListBox, context, _x: int, y: int, time: int) -> bool:
+        widget.drag_unhighlight_row()
+        self._drop_dest = self._place_drop_target(y)
+        return self._request_drop_data(widget, context, time)
+
+    def _on_drop_received(self, widget, context, _x, _y, data: Gtk.SelectionData, _info, time: int) -> None:
+        widget.stop_emission_by_name("drag-data-received")
+        dest, self._drop_dest = self._drop_dest, None
+        paths = paths_from_uris(list(data.get_uris() or []))
+        move = context.get_selected_action() == Gdk.DragAction.MOVE
+        Gtk.drag_finish(context, bool(paths) and dest is not None, False, time)
+        if paths and dest is not None:
+            # Copying can take a while and may show dialogs: leave the drag first.
+            GLib.idle_add(self._transfer, paths, dest, move)
+
+    def _transfer(self, paths: list[Path], dest: Path | str, move: bool) -> bool:
+        errors: list[str] = []
+        done = 0
+        if dest == "trash":
+            for src in paths:
+                try:
+                    move_to_trash(src)
+                    done += 1
+                except (OSError, ValueError) as exc:
+                    errors.append(f"{src.name}: {exc}")
+            summary = f"{done} enviado(s) a la papelera"
+        else:
+            dest_dir = Path(dest)
+            for src in drop_sources(paths, dest_dir):
+                try:
+                    if move:
+                        move_entry(src, dest_dir)
+                    else:
+                        copy_entry(src, dest_dir)
+                    done += 1
+                except (OSError, ValueError) as exc:
+                    errors.append(f"{src.name}: {exc}")
+            verb = "movido(s)" if move else "copiado(s)"
+            summary = f"{done} {verb} a {dest_dir.name or dest_dir}"
+        self._reload()
+        if done:
+            self.status.set_text(summary)
+        if errors:
+            self._error("\n".join(errors))
+        return GLib.SOURCE_REMOVE
 
     def _popup(self, event: Gdk.EventButton) -> None:
         menu = Gtk.Menu()

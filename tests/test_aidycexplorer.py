@@ -12,12 +12,14 @@ sys.path.insert(0, str(ROOT / "packaging" / "aidycexplorer"))
 
 from aidycexplorer.fs import (  # noqa: E402
     copy_entry,
+    drop_sources,
     human_size,
     list_directory,
     list_trash,
     make_directory,
     move_to_trash,
     parse_location,
+    paths_from_uris,
     rename_entry,
     resolve_start,
     restore_trash,
@@ -39,6 +41,33 @@ class ExplorerFsTests(unittest.TestCase):
             hidden = [entry.name for entry in list_directory(root, show_hidden=True)]
             self.assertIn(".secret", hidden)
             self.assertEqual(human_size(1536), "1.5 KB")
+
+    def test_drag_uris_become_local_paths(self) -> None:
+        uris = [
+            "file:///home/ana/Mis%20fotos/playa.jpg",
+            "file://localhost/tmp/a.txt",
+            "https://example.com/x.png",
+            "# comentario",
+            "",
+        ]
+        self.assertEqual(
+            paths_from_uris(uris),
+            [Path("/home/ana/Mis fotos/playa.jpg"), Path("/tmp/a.txt")],
+        )
+
+    def test_drop_skips_same_folder_and_own_subfolders(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "carpeta"
+            (folder / "dentro").mkdir(parents=True)
+            note = root / "nota.txt"
+            note.write_text("x", encoding="utf-8")
+            other = root / "otra"
+            other.mkdir()
+            self.assertEqual(drop_sources([note, folder], other), [note, folder])
+            self.assertEqual(drop_sources([note], root), [])
+            self.assertEqual(drop_sources([folder], folder), [])
+            self.assertEqual(drop_sources([folder], folder / "dentro"), [])
 
     def test_copy_rename_and_refuse_invalid_names(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

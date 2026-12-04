@@ -8,7 +8,8 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk, Pango  # noqa: E402
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from .api import ActiveSessionConflict, ApiError, ShareClient
 from .branding import apply_aidyshare_branding, load_logo_pixbuf
@@ -67,6 +68,10 @@ class ShareWindow(Gtk.Window):
 
         self.stack.add_named(self._build_login(), "login")
         self.stack.add_named(self._build_main(), "main")
+        # Files dragged from AidyCExplorer are backed up to the open folder.
+        self.stack.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
+        self.stack.drag_dest_add_uri_targets()
+        self.stack.connect("drag-data-received", self._on_files_dropped)
         self.connect("destroy", Gtk.main_quit)
 
         if self.session.ok:
@@ -404,8 +409,38 @@ class ShareWindow(Gtk.Window):
         response = dialog.run()
         files = dialog.get_filenames() if response == Gtk.ResponseType.OK else []
         dialog.destroy()
+        if files:
+            self._upload_files([Path(raw) for raw in files])
+
+    def _on_files_dropped(self, _widget, _context, _x, _y, data: Gtk.SelectionData, _info, _time) -> None:
+        paths: list[Path] = []
+        for uri in data.get_uris() or []:
+            if not uri.startswith("file:"):
+                continue
+            try:
+                filename, _host = GLib.filename_from_uri(uri)
+            except GLib.Error:
+                continue
+            if filename:
+                paths.append(Path(filename))
+        if paths:
+            GLib.idle_add(self._upload_dropped, paths)
+
+    def _upload_dropped(self, paths: list[Path]) -> bool:
+        if self.stack.get_visible_child_name() != "main" or not self.session.ok:
+            self._set_notice("Inicia sesión para respaldar archivos", ok=False)
+            return False
+        if self._busy:
+            self._set_notice("Espera a que termine la operación en curso", ok=False)
+            return False
+        files = [path for path in paths if path.is_file()]
         if not files:
-            return
+            self._set_notice("Solo se pueden respaldar archivos, no carpetas", ok=False)
+            return False
+        self._upload_files(files)
+        return False
+
+    def _upload_files(self, files: list[Path]) -> None:
         remote = self.path_entry.get_text().strip().strip("/") or self.cfg.remote_folder
         self._set_busy(True)
         self._set_notice(f"Subiendo {len(files)} archivo(s)…")
@@ -414,8 +449,8 @@ class ShareWindow(Gtk.Window):
             try:
                 self.client.ensure_folder(remote)
                 uploaded = 0
-                for raw in files:
-                    self.client.upload_file(Path(raw), remote)
+                for path in files:
+                    self.client.upload_file(path, remote)
                     uploaded += 1
                 GLib.idle_add(self._backup_done, True, f"Subidos {uploaded} archivo(s) a {remote}")
             except ApiError as exc:

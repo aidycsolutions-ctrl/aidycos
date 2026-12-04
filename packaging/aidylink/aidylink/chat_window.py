@@ -123,6 +123,11 @@ class AidyChatWindow(Gtk.Window):
         split.pack1(self.sidebar, False, False)
         self.conversation = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         split.pack2(self.conversation, True, False)
+        # Files dragged from AidyCExplorer (or any file manager) are sent to
+        # the open conversation.
+        self.conversation.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
+        self.conversation.drag_dest_add_uri_targets()
+        self.conversation.connect("drag-data-received", self._on_files_dropped)
 
         brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         brand.get_style_context().add_class("link-brand")
@@ -424,6 +429,10 @@ class AidyChatWindow(Gtk.Window):
         self.entry.set_activates_default(False)
         self.entry.connect("key-press-event", self._on_composer_paste)
         self.entry.connect("activate", lambda *_: self._send_text())
+        # The entry takes text drops itself; files dropped on it are sent too.
+        self.entry.drag_dest_add_uri_targets()
+        self.entry.connect("drag-drop", self._on_entry_drag_drop)
+        self.entry.connect("drag-data-received", self._on_files_dropped)
         composer.pack_start(self.entry, True, True, 0)
         send = Gtk.Button(label="Enviar")
         send.get_style_context().add_class("link-send")
@@ -1080,6 +1089,55 @@ class AidyChatWindow(Gtk.Window):
         dialog.destroy()
         return response == Gtk.ResponseType.OK
 
+    def _on_entry_drag_drop(self, widget: Gtk.Entry, context: Gdk.DragContext, _x, _y, time: int) -> bool:
+        uri_list = Gdk.Atom.intern("text/uri-list", False)
+        if uri_list not in context.list_targets():
+            return False
+        widget.drag_get_data(context, uri_list, time)
+        return True
+
+    def _on_files_dropped(self, widget, context, _x, _y, data: Gtk.SelectionData, _info, time: int) -> None:
+        paths = _local_paths(list(data.get_uris() or []))
+        if not paths:
+            return  # plain text: let the entry insert it
+        widget.stop_emission_by_name("drag-data-received")
+        if widget is self.entry:
+            Gtk.drag_finish(context, True, False, time)
+        # Leave the drag before showing a dialog.
+        GLib.idle_add(self._send_dropped_files, paths)
+
+    def _send_dropped_files(self, paths: list[Path]) -> bool:
+        if not self._active_chat:
+            self.sidebar_status.set_text("Abre una conversación para enviar archivos")
+            return GLib.SOURCE_REMOVE
+        files = [path for path in paths if path.is_file()]
+        skipped = len(paths) - len(files)
+        if not files:
+            self.sidebar_status.set_text("Solo se pueden enviar archivos, no carpetas")
+            return GLib.SOURCE_REMOVE
+        contact = str(self._active_chat.get("username") or "este chat")
+        names = ", ".join(path.name for path in files[:5]) + ("…" if len(files) > 5 else "")
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"¿Enviar {len(files)} archivo(s) a {contact}?",
+        )
+        detail = names
+        if skipped:
+            detail += f"\n(Se omiten {skipped} carpeta(s))"
+        dialog.format_secondary_text(detail)
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Enviar", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        response = dialog.run()
+        dialog.destroy()
+        if response == Gtk.ResponseType.OK:
+            for path in files:
+                self._upload_and_send(path)
+        return GLib.SOURCE_REMOVE
+
     def _choose_attachment(self) -> None:
         if not self._active_chat:
             return
@@ -1543,6 +1601,22 @@ def _clipboard_image_bytes(clip: Gtk.Clipboard, names: list[str]) -> tuple[bytes
         if raw:
             return bytes(raw), suffix
     return None
+
+
+def _local_paths(uris: list[str]) -> list[Path]:
+    """Local files from a text/uri-list drop; remote URIs are skipped."""
+    paths: list[Path] = []
+    for uri in uris:
+        uri = uri.strip()
+        if not uri.startswith("file:"):
+            continue
+        try:
+            filename, _host = GLib.filename_from_uri(uri)
+        except GLib.Error:
+            continue
+        if filename:
+            paths.append(Path(filename))
+    return paths
 
 
 def _capture_path(suffix: str) -> Path:
