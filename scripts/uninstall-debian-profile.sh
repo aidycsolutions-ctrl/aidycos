@@ -394,6 +394,7 @@ remove_system_binaries() {
     /usr/local/bin/aidycexplorer \
     /usr/local/bin/aidycos-onlyoffice \
     /usr/local/bin/aidycos-cajon \
+    /usr/local/bin/aidycos-aidyc-autostart \
     /usr/local/bin/aidycos-download-dir \
     /usr/local/bin/aidycos-prefer-external-display \
     /usr/local/bin/aidycos-numlock \

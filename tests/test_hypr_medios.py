@@ -44,11 +44,15 @@ class MediaBindTests(unittest.TestCase):
             "bindel = SUPER, F2, exec, jugoo action musicVolumeDown\n"
             "bindel = SUPER, F3, exec, jugoo action musicVolumeUp\n"
             "bindl = SUPER, F1, exec, jugoo action musicMuteToggle\n"
+            "bindel = , F1, exec, jugoo action musicVolumeDown\n"
+            "bindel = , F2, exec, jugoo action musicVolumeUp\n"
+            "bindl = , F3, exec, jugoo action musicMuteToggle\n"
             "bindl = SUPER, F10, exec, jugoo action playStopMusic\n"
         )
         once = medios.ensure_media_binds(original)
         self.assertNotIn("musicVolumeDown", once)
         self.assertNotIn("musicMuteToggle", once)
+        self.assertNotIn("bindel = , F1", once)
         self.assertIn("playStopMusic", once)
         self.assertEqual(once.count(medios.MARKER_BEGIN), 1)
         twice = medios.ensure_media_binds(once)

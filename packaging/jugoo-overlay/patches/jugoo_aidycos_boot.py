@@ -86,6 +86,18 @@ def _apply_session_menu_patches() -> None:
     )
 
 
+def _apply_launcher_enter_patch() -> None:
+    """Enter opens the highlighted app in the control-center launcher."""
+    import shell  # noqa: F401 — package must exist for relative imports
+
+    importlib.import_module("shell.widgets.aplicaciones")
+    _load_patch_module(
+        "shell.widgets.aplicaciones.launcher",
+        PATCHES / "launcher.py",
+        package="shell.widgets.aplicaciones",
+    )
+
+
 def _apply_workspace_icon_files() -> None:
     """Draw the center workspace-pill program icons from files.
 
@@ -324,6 +336,11 @@ try:
     _apply_session_menu_patches()
 except Exception as error:  # noqa: BLE001
     print(f"aidycos: session menu patch skipped: {error}", flush=True)
+
+try:
+    _apply_launcher_enter_patch()
+except Exception as error:  # noqa: BLE001
+    print(f"aidycos: launcher enter patch skipped: {error}", flush=True)
 
 _apply_workspace_strip_defaults()
 

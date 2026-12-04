@@ -19,7 +19,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from .chat_history import ChatHideStore, plan_message_batch
-from .clipboard_image import image_file_from_uris, target_includes_image
+from .clipboard_image import target_includes_image, uris_from_gnome_copied_files
 from .cloud import AidyChatBridge
 try:
     from .calls import NativeCall
@@ -125,9 +125,7 @@ class AidyChatWindow(Gtk.Window):
         split.pack2(self.conversation, True, False)
         # Files dragged from AidyCExplorer (or any file manager) are sent to
         # the open conversation.
-        self.conversation.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
-        self.conversation.drag_dest_add_uri_targets()
-        self.conversation.connect("drag-data-received", self._on_files_dropped)
+        self._enable_file_drop(self.conversation)
 
         brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         brand.get_style_context().add_class("link-brand")
@@ -164,6 +162,7 @@ class AidyChatWindow(Gtk.Window):
         self.chat_list = Gtk.ListBox()
         self.chat_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.chat_list.connect("row-selected", self._on_chat_selected)
+        self.chat_list.connect("button-press-event", self._on_chat_list_press)
         chat_scroll = Gtk.ScrolledWindow()
         chat_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         chat_scroll.add(self.chat_list)
@@ -234,6 +233,9 @@ class AidyChatWindow(Gtk.Window):
         active_id = (
             int(self._active_chat.get("chat_id") or 0) if self._active_chat else 0
         )
+        pending_chat_id = self._pending_notification_chat_id
+        if pending_chat_id and self._hide_store.is_chat_hidden(pending_chat_id):
+            self._hide_store.unhide_chat(pending_chat_id)
         normalized: list[dict[str, Any]] = []
         for chat in chats or []:
             if not isinstance(chat, dict):
@@ -243,6 +245,12 @@ class AidyChatWindow(Gtk.Window):
             if not cid:
                 continue
             item["chat_id"] = cid
+            if self._hide_store.is_chat_hidden(cid):
+                # A new unread message brings the conversation back, like WhatsApp.
+                if int(item.get("unread_count") or 0) > 0:
+                    self._hide_store.unhide_chat(cid)
+                else:
+                    continue
             normalized.append(item)
         self._chats = normalized
         self.sidebar_status.set_text(f"{len(self._chats)} conversaciones · AidyChat")
@@ -284,7 +292,6 @@ class AidyChatWindow(Gtk.Window):
             if chat["chat_id"] == active_id or chat["chat_id"] == previous_id:
                 selected = row
         self.chat_list.show_all()
-        pending_chat_id = self._pending_notification_chat_id
         if pending_chat_id:
             pending_row = next(
                 (
@@ -297,6 +304,8 @@ class AidyChatWindow(Gtk.Window):
             if pending_row is not None:
                 self._pending_notification_chat_id = 0
                 selected = pending_row
+            else:
+                self._pending_notification_chat_id = 0
         if selected:
             # Block signal re-entry that would rebuild the conversation.
             self.chat_list.handler_block_by_func(self._on_chat_selected)
@@ -311,6 +320,14 @@ class AidyChatWindow(Gtk.Window):
             and not self._pending_notification_chat_id
         ):
             self.chat_list.select_row(self.chat_list.get_row_at_index(0))
+        elif (
+            self._active_chat
+            and int(self._active_chat.get("chat_id") or 0)
+            and not selected
+            and self._hide_store.is_chat_hidden(int(self._active_chat.get("chat_id") or 0))
+        ):
+            self._active_chat = None
+            self._show_empty_conversation()
 
     def _filter_chats(self, *_args: object) -> None:
         query = (self.search.get_text() or "").strip().casefold()
@@ -318,6 +335,74 @@ class AidyChatWindow(Gtk.Window):
             chat = getattr(row, "chat_data", {})
             name = str(chat.get("username") or "").casefold()
             row.set_visible(not query or query in name)
+
+    def _on_chat_list_press(self, listbox: Gtk.ListBox, event: Gdk.EventButton) -> bool:
+        if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 3:
+            return False
+        row = listbox.get_row_at_y(int(event.y))
+        if row is None:
+            return False
+        chat = getattr(row, "chat_data", None)
+        if not isinstance(chat, dict):
+            return False
+        listbox.select_row(row)
+        menu = Gtk.Menu()
+        delete_item = Gtk.MenuItem(label="Eliminar conversación")
+        delete_item.connect(
+            "activate",
+            lambda *_args, target=dict(chat): self._delete_conversation(target),
+        )
+        menu.append(delete_item)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    def _delete_conversation(self, chat: dict[str, Any]) -> None:
+        chat_id = int(chat.get("chat_id") or chat.get("id") or 0)
+        if not chat_id:
+            return
+        name = str(chat.get("username") or chat.get("contact_name") or "este contacto")
+        if not self._confirm(
+            f"¿Eliminar la conversación con {name}?",
+            "Desaparece de tu lista en este AidyChat. Si te escriben de nuevo, vuelve a aparecer.",
+        ):
+            return
+        watermark = max(
+            self._last_id.get(chat_id, 0),
+            self._hide_store.cleared_before(chat_id),
+        )
+        for key in ("last_message_id", "last_id", "message_id"):
+            try:
+                watermark = max(watermark, int(chat.get(key) or 0))
+            except (TypeError, ValueError):
+                continue
+        if (
+            self._active_chat
+            and int(self._active_chat.get("chat_id") or 0) == chat_id
+            and hasattr(self, "message_box")
+        ):
+            visible = max(
+                (
+                    int(getattr(child, "aidy_message_id", 0) or 0)
+                    for child in self.message_box.get_children()
+                ),
+                default=0,
+            )
+            watermark = max(watermark, visible)
+        self._hide_store.hide_chat(chat_id, through_message_id=watermark)
+        self._pending = [
+            item for item in self._pending if int(item.get("chat_id") or 0) != chat_id
+        ]
+        self._last_id.pop(chat_id, None)
+        if self._active_chat and int(self._active_chat.get("chat_id") or 0) == chat_id:
+            self._active_chat = None
+            self._show_empty_conversation()
+        self._chats = [item for item in self._chats if int(item.get("chat_id") or 0) != chat_id]
+        for child in list(self.chat_list.get_children()):
+            row_chat = getattr(child, "chat_data", {}) or {}
+            if int(row_chat.get("chat_id") or 0) == chat_id:
+                self.chat_list.remove(child)
+        self.sidebar_status.set_text(f"Conversación con {name} eliminada")
 
     def open_notification_target(self, target: str) -> None:
         """Open the cloud conversation identified by a notification."""
@@ -411,10 +496,14 @@ class AidyChatWindow(Gtk.Window):
         self.message_scroll.add_with_viewport(self.message_box)
         self.message_scroll.get_style_context().add_class("link-message-area")
         self.message_box.get_style_context().add_class("link-message-area")
+        # GTK delivers drops to the widget under the cursor, not the parent.
+        self._enable_file_drop(self.message_scroll)
+        self._enable_file_drop(self.message_box)
         self.conversation.pack_start(self.message_scroll, True, True, 0)
 
         composer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         composer.get_style_context().add_class("link-composer")
+        self._enable_file_drop(composer)
         attach = Gtk.Button.new_from_icon_name("mail-attachment-symbolic", Gtk.IconSize.BUTTON)
         attach.set_tooltip_text("Adjuntar archivo, imagen o audio")
         attach.connect("clicked", lambda *_: self._choose_attachment())
@@ -425,7 +514,7 @@ class AidyChatWindow(Gtk.Window):
         composer.pack_start(self.record_button, False, False, 0)
         self.entry = Gtk.Entry()
         self.entry.set_placeholder_text("Escribe un mensaje")
-        self.entry.set_tooltip_text("Ctrl+V pega una imagen del portapapeles")
+        self.entry.set_tooltip_text("Ctrl+V pega una imagen o archivo del portapapeles")
         self.entry.set_activates_default(False)
         self.entry.connect("key-press-event", self._on_composer_paste)
         self.entry.connect("activate", lambda *_: self._send_text())
@@ -980,7 +1069,7 @@ class AidyChatWindow(Gtk.Window):
     def _on_composer_paste(self, _entry: Gtk.Entry, event: Gdk.EventKey) -> bool:
         if not self._is_paste_shortcut(event):
             return False
-        return self._paste_clipboard_image()
+        return self._paste_clipboard_media()
 
     def _on_window_paste(self, _window: Gtk.Window, event: Gdk.EventKey) -> bool:
         if not self._is_paste_shortcut(event):
@@ -988,13 +1077,30 @@ class AidyChatWindow(Gtk.Window):
         focus = self.get_focus()
         if isinstance(focus, (Gtk.Entry, Gtk.TextView)):
             return False
-        return self._paste_clipboard_image()
+        return self._paste_clipboard_media()
 
-    def _paste_clipboard_image(self) -> bool:
-        """Send a copied screenshot. Leave real text for the normal paste."""
+    def _paste_clipboard_media(self) -> bool:
+        """Send files/images from the clipboard. Leave real text for normal paste."""
         if not self._active_chat:
             return False
-        found = self._take_clipboard_image()
+        clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        names = _clipboard_target_names(clip)
+        bases = {name.split(";", 1)[0].strip().lower() for name in names}
+        offers_uri = "text/uri-list" in bases or "x-special/gnome-copied-files" in bases
+        # AidyCExplorer / Nautilus copy → send every local file, not only images.
+        if offers_uri or not names:
+            uris = list(clip.wait_for_uris() or [])
+            if not uris and "x-special/gnome-copied-files" in bases:
+                uris = _uris_from_gnome_clipboard(clip)
+            paths = _local_paths(uris)
+            files = [path for path in paths if path.is_file()]
+            if files:
+                GLib.idle_add(self._send_dropped_files, files)
+                return True
+            if paths:
+                self.sidebar_status.set_text("Solo se pueden enviar archivos, no carpetas")
+                return True
+        found = self._take_clipboard_image(names)
         if found is None:
             return False
         path, cleanup = found
@@ -1007,24 +1113,17 @@ class AidyChatWindow(Gtk.Window):
         self._upload_and_send(path, cleanup=cleanup)
         return True
 
-    def _take_clipboard_image(self) -> tuple[Path | None, bool] | None:
-        """Return (file, delete_after_send) when the clipboard holds an image.
+    def _take_clipboard_image(self, names: list[str] | None = None) -> tuple[Path | None, bool] | None:
+        """Return (file, delete_after_send) when the clipboard holds pixel image data.
 
         None means the clipboard is text or something else, so the normal paste
         should run. A path of None means an image was there but could not be read.
         """
         clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-        names = _clipboard_target_names(clip)
-        bases = {name.split(";", 1)[0].strip().lower() for name in names}
-        offers_uri = "text/uri-list" in bases
+        if names is None:
+            names = _clipboard_target_names(clip)
         offers_image = target_includes_image(names)
-        if names and not offers_image and not offers_uri:
-            return None
-        if offers_uri or not names:
-            uri_path = image_file_from_uris(list(clip.wait_for_uris() or []))
-            if uri_path and Path(uri_path).is_file():
-                return Path(uri_path), False
-        if not offers_image and names:
+        if names and not offers_image:
             return None
         if not names and not clip.wait_is_image_available():
             return None
@@ -1089,6 +1188,11 @@ class AidyChatWindow(Gtk.Window):
         dialog.destroy()
         return response == Gtk.ResponseType.OK
 
+    def _enable_file_drop(self, widget: Gtk.Widget) -> None:
+        widget.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
+        widget.drag_dest_add_uri_targets()
+        widget.connect("drag-data-received", self._on_files_dropped)
+
     def _on_entry_drag_drop(self, widget: Gtk.Entry, context: Gdk.DragContext, _x, _y, time: int) -> bool:
         uri_list = Gdk.Atom.intern("text/uri-list", False)
         if uri_list not in context.list_targets():
@@ -1101,8 +1205,7 @@ class AidyChatWindow(Gtk.Window):
         if not paths:
             return  # plain text: let the entry insert it
         widget.stop_emission_by_name("drag-data-received")
-        if widget is self.entry:
-            Gtk.drag_finish(context, True, False, time)
+        Gtk.drag_finish(context, True, False, time)
         # Leave the drag before showing a dialog.
         GLib.idle_add(self._send_dropped_files, paths)
 
@@ -1536,6 +1639,7 @@ class AidyChatWindow(Gtk.Window):
             return
         try:
             chat_id = self.bridge.create_chat(int(user["id"]))
+            self._hide_store.unhide_chat(chat_id)
             self.refresh_chats()
             self._active_chat = {
                 "chat_id": chat_id,
@@ -1617,6 +1721,17 @@ def _local_paths(uris: list[str]) -> list[Path]:
         if filename:
             paths.append(Path(filename))
     return paths
+
+
+def _uris_from_gnome_clipboard(clip: Gtk.Clipboard) -> list[str]:
+    """Parse x-special/gnome-copied-files when text/uri-list is missing."""
+    data = clip.wait_for_contents(Gdk.Atom.intern("x-special/gnome-copied-files", False))
+    if data is None:
+        return []
+    raw = data.get_data()
+    if not raw:
+        return []
+    return uris_from_gnome_copied_files(bytes(raw))
 
 
 def _capture_path(suffix: str) -> Path:

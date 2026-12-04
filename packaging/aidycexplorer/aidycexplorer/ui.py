@@ -19,7 +19,9 @@ from .fs import (
     delete_path,
     delete_trash_item,
     drop_sources,
+    file_uris,
     format_mtime,
+    gnome_copied_files_payload,
     human_size,
     icon_name_for,
     is_image_path,
@@ -1057,12 +1059,61 @@ class ExplorerWindow(Gtk.Window):
         if rows:
             self.clipboard = [Path(str(row["path"])) for row in rows]
             self.clipboard_mode = "copy"
+            self._publish_system_clipboard(self.clipboard, "copy")
 
     def _cut(self) -> None:
         rows = self._selected_rows()
         if rows:
             self.clipboard = [Path(str(row["path"])) for row in rows]
             self.clipboard_mode = "cut"
+            self._publish_system_clipboard(self.clipboard, "cut")
+
+    def _publish_system_clipboard(self, paths: list[Path], mode: str) -> None:
+        """Expose Ctrl+C/X to AidyChat and other apps via text/uri-list."""
+        uris = file_uris(paths)
+        if not uris:
+            return
+        # Keep payload alive for the clipboard owner callbacks.
+        self._system_clip = {
+            "uris": uris,
+            "gnome": gnome_copied_files_payload(paths, mode),
+            "text": "\n".join(uris),
+        }
+        targets = [
+            Gtk.TargetEntry.new("text/uri-list", 0, 0),
+            Gtk.TargetEntry.new("x-special/gnome-copied-files", 0, 1),
+            Gtk.TargetEntry.new("text/plain", 0, 2),
+            Gtk.TargetEntry.new("UTF8_STRING", 0, 2),
+        ]
+        clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clip.set_with_data(targets, self._on_clipboard_get, self._on_clipboard_clear, None)
+
+    def _on_clipboard_get(
+        self,
+        _clipboard: Gtk.Clipboard,
+        selection_data: Gtk.SelectionData,
+        info: int,
+        _userdata: object,
+    ) -> None:
+        payload = getattr(self, "_system_clip", None) or {}
+        uris = list(payload.get("uris") or [])
+        if info == 0 and uris:
+            selection_data.set_uris(uris)
+            return
+        if info == 1:
+            body = payload.get("gnome") or b""
+            selection_data.set(
+                Gdk.Atom.intern("x-special/gnome-copied-files", False),
+                8,
+                body,
+            )
+            return
+        text = str(payload.get("text") or "")
+        if text:
+            selection_data.set_text(text, -1)
+
+    def _on_clipboard_clear(self, _clipboard: Gtk.Clipboard, _userdata: object) -> None:
+        self._system_clip = None
 
     def _paste(self) -> None:
         if self.mode == "trash":

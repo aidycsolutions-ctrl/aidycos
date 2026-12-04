@@ -151,6 +151,22 @@ class ChatHideStoreTests(unittest.TestCase):
         self.assertEqual(again.hidden_ids(4), {6, 9})
         path.unlink(missing_ok=True)
 
+    def test_hide_whole_chat_persists_until_unhidden(self) -> None:
+        path = Path("/tmp") / (self.id().replace(".", "_") + ".json")
+        path.unlink(missing_ok=True)
+        store = ChatHideStore(path)
+        store.hide(4, 6)
+        store.hide_chat(4, through_message_id=12)
+        self.assertTrue(store.is_chat_hidden(4))
+        self.assertEqual(store.cleared_before(4), 12)
+        self.assertTrue(store.hides(4, 6))
+        again = ChatHideStore(path)
+        self.assertTrue(again.is_chat_hidden(4))
+        again.unhide_chat(4)
+        self.assertFalse(again.is_chat_hidden(4))
+        self.assertEqual(ChatHideStore(path).cleared_before(4), 12)
+        path.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

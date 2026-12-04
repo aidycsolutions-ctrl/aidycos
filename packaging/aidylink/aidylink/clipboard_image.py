@@ -29,3 +29,15 @@ def image_file_from_uris(uris: list[str]) -> str | None:
         if Path(path).suffix.lower() in IMAGE_SUFFIXES:
             return path
     return None
+
+
+def uris_from_gnome_copied_files(raw: bytes | str) -> list[str]:
+    """file:// lines from the GNOME clipboard body (copy/cut + URIs)."""
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = str(raw)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines and lines[0] in {"copy", "cut"}:
+        lines = lines[1:]
+    return [line for line in lines if line.startswith("file:")]

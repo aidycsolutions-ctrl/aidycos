@@ -108,6 +108,7 @@ class JugooDeploymentTests(unittest.TestCase):
         self.assertIn("aidycos-download-dir", installer)
         self.assertIn("exec-once = /usr/local/bin/aidycos-download-dir ensure", installer)
         self.assertIn("exec-once = /usr/local/bin/aidycos-download-dir watch", installer)
+        self.assertIn("exec-once = /usr/local/bin/aidycos-aidyc-autostart", installer)
         # Duplicate Super+Space (hyprland.conf + aidycos.conf) toggles twice → no-op.
         self.assertIn("Super+Space launcher duplicado eliminado", installer)
         self.assertIn("org.freedesktop.ibus.general.hotkey triggers", installer)

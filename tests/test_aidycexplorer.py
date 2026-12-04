@@ -14,6 +14,8 @@ from aidycexplorer.fs import (  # noqa: E402
     content_type_for,
     copy_entry,
     drop_sources,
+    file_uris,
+    gnome_copied_files_payload,
     human_size,
     is_image_path,
     list_directory,
@@ -71,6 +73,23 @@ class ExplorerFsTests(unittest.TestCase):
             paths_from_uris(uris),
             [Path("/home/ana/Mis fotos/playa.jpg"), Path("/tmp/a.txt")],
         )
+
+    def test_clipboard_payload_for_other_apps(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            photo = root / "foto.png"
+            note = root / "nota.txt"
+            photo.write_bytes(b"\x89PNG\r\n\x1a\n")
+            note.write_text("hola", encoding="utf-8")
+            uris = file_uris([photo, note])
+            self.assertEqual(uris, [photo.resolve().as_uri(), note.resolve().as_uri()])
+            body = gnome_copied_files_payload([photo, note], "copy").decode("utf-8")
+            self.assertTrue(body.startswith("copy\n"))
+            self.assertIn(photo.resolve().as_uri(), body)
+            cut = gnome_copied_files_payload([note], "cut").decode("utf-8")
+            self.assertTrue(cut.startswith("cut\n"))
+            with self.assertRaises(ValueError):
+                gnome_copied_files_payload([note], "paste")
 
     def test_drop_skips_same_folder_and_own_subfolders(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

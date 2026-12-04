@@ -238,6 +238,19 @@ def paths_from_uris(uris: list[str]) -> list[Path]:
     return paths
 
 
+def file_uris(paths: list[Path]) -> list[str]:
+    """file:// URIs for the system clipboard / drag payload."""
+    return [Path(path).resolve().as_uri() for path in paths]
+
+
+def gnome_copied_files_payload(paths: list[Path], mode: str) -> bytes:
+    """GNOME clipboard body so Ctrl+C here pastes into other apps."""
+    if mode not in {"copy", "cut"}:
+        raise ValueError(f"clipboard mode desconocido: {mode}")
+    uris = file_uris(paths)
+    return (mode + "\n" + "\n".join(uris)).encode("utf-8")
+
+
 def drop_sources(sources: list[Path], dest_dir: Path) -> list[Path]:
     """The dragged items worth moving or copying into dest_dir.
 

@@ -1744,6 +1744,34 @@ def install_native_workspace_dispatch(root: Path) -> None:
     )
 
 
+def install_aidyc_autostart(root: Path) -> None:
+    """Configuraciones → General: abrir AidyC al iniciar sesión."""
+    schema = root / "shell/settings/schema.py"
+    schema_text = schema.read_text(encoding="utf-8")
+    if 'key="aplicaciones.aidyc_autostart"' in schema_text:
+        return
+    setting = '''        SettingDef(
+            key="aplicaciones.aidyc_autostart",
+            category=CategoryId.GENERAL,
+            label="Abrir AidyC al iniciar sesión",
+            description="Abre AidyC automáticamente al entrar al escritorio, sin pulsar su icono.",
+            value_type="bool",
+            default=False,
+            apply=APPLY_LIVE,
+            tier="A",
+            section="AidyC",
+        ),
+'''
+    anchor = "    )\n\n\ndef settings_by_key"
+    if anchor not in schema_text:
+        raise SystemExit(f"No se pudo registrar aplicaciones.aidyc_autostart: {schema}")
+    schema_text = schema_text.replace(anchor, setting + anchor, 1)
+    backup = schema.with_suffix(schema.suffix + ".aidycos-backup")
+    if not backup.exists():
+        shutil.copy2(schema, backup)
+    schema.write_text(schema_text, encoding="utf-8")
+
+
 def install_bar_position(root: Path) -> None:
     """Configuraciones → Barra → Posición (arriba / abajo / izquierda / derecha)."""
     overlay = Path(__file__).parent / "shell"
@@ -2205,6 +2233,44 @@ def install_new_instance_on_other_desktops(root: Path) -> None:
     )
 
 
+def retire_bare_strawberry_fkeys(root: Path) -> None:
+    """Drop bare F1/F2/F3 Strawberry volume binds so AidyC/web can use them."""
+    binds = root / "shell/servicios/atajos/shell_binds.py"
+    if binds.is_file():
+        text = binds.read_text(encoding="utf-8")
+        cleaned = re.sub(
+            r'(?m)^[ \t]*"bind\w*[ \t]*=[ \t]*,[ \t]*F[123],[ \t]*exec,[ \t]*'
+            r'jugoo action (?:musicVolumeUp|musicVolumeDown|musicMuteToggle)",?\n',
+            "",
+            text,
+        )
+        if cleaned != text:
+            backup = binds.with_suffix(binds.suffix + ".aidycos-backup")
+            if not backup.exists():
+                shutil.copy2(binds, backup)
+            binds.write_text(cleaned, encoding="utf-8")
+
+    lua = root / "packaging/hyprland/jugoo_binds.lua"
+    if lua.is_file():
+        text = lua.read_text(encoding="utf-8")
+        cleaned = re.sub(
+            r'(?m)^[ \t]*hl\.bind\("F[123]",\s*jugoo_cmd\("action '
+            r'(?:musicVolumeUp|musicVolumeDown|musicMuteToggle)"\).*?\n',
+            "",
+            text,
+        )
+        cleaned = re.sub(
+            r"(?m)^[ \t]*-- Music volume \(bare F-keys.*\n",
+            "",
+            cleaned,
+        )
+        if cleaned != text:
+            backup = lua.with_suffix(lua.suffix + ".aidycos-backup")
+            if not backup.exists():
+                shutil.copy2(lua, backup)
+            lua.write_text(cleaned, encoding="utf-8")
+
+
 def install_quiet_theme_reload(root: Path) -> None:
     """Do not hyprctl-reload on Jugoo restart when the theme file is unchanged.
 
@@ -2343,10 +2409,12 @@ def main() -> None:
             raise SystemExit(f"Checkout de Jugoo incompleto: falta {path}")
 
     install_quiet_theme_reload(root)
+    retire_bare_strawberry_fkeys(root)
     install_quiet_relaunch(root)
     install_new_instance_on_other_desktops(root)
     install_desktop_icons(root)
     install_applications_menu(root)
+    install_aidyc_autostart(root)
     install_keyboard_cat(root)
     install_host_identity(root)
     install_stats_fan_tooltip(root)
@@ -2436,6 +2504,8 @@ def main() -> None:
         Path("widgets/barra/ethernet.py"),
         Path("widgets/barra/volume.py"),
         Path("widgets/audio/volume_slider.py"),
+        # Enter opens the highlighted launcher app (search box + list selection).
+        Path("widgets/aplicaciones/launcher.py"),
     ):
         install_overlay_file(overlay_shell / relative, root / "shell" / relative)
 

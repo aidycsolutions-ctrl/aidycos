@@ -1696,15 +1696,33 @@ def _safe(action, *args) -> None:
         print(f"ventanas: {error}", file=sys.stderr)
 
 
+def _connect_hypr_events() -> socket.socket:
+    """Attach to Hyprland's event socket (rebuilt after ``hyprctl reload``)."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    # Reload tears the old socket down; retry briefly while Hyprland comes back.
+    last_error: OSError | None = None
+    for _attempt in range(50):
+        try:
+            sock.connect(str(_hypr_dir() / ".socket2.sock"))
+            return sock
+        except OSError as error:
+            last_error = error
+            time.sleep(0.1)
+    assert last_error is not None
+    raise last_error
+
+
 def daemon() -> int:
     if _daemon_running():
         return 0
     PIDFILE.write_text(f"{os.getpid()}\n")
     fifo_fd = _prepare_fifo()
-    events = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    events.connect(str(_hypr_dir() / ".socket2.sock"))
+
+    stopping = {"yes": False}
 
     def cleanup(*_args: object) -> None:
+        stopping["yes"] = True
         for path in (PIDFILE, FIFO):
             try:
                 path.unlink()
@@ -1717,20 +1735,40 @@ def daemon() -> int:
 
     selector = selectors.DefaultSelector()
     selector.register(fifo_fd, selectors.EVENT_READ, "fifo")
+    events = _connect_hypr_events()
     selector.register(events, selectors.EVENT_READ, "events")
     buffers = {"fifo": b"", "events": b""}
     _safe(sync_titlebars)
     _safe(reveal_covered_windows)
     try:
-        while True:
-            for key, _mask in selector.select():
+        while not stopping["yes"]:
+            for key, _mask in selector.select(timeout=1.0):
                 source = key.data
                 try:
                     chunk = os.read(fifo_fd, 4096) if source == "fifo" else events.recv(65536)
                 except BlockingIOError:
                     continue
                 if not chunk and source == "events":
-                    return 0
+                    # hyprctl reload closes socket2; reconnect instead of dying
+                    # so Super+Up / hyprbars □ / openwindow snap keep working.
+                    try:
+                        selector.unregister(events)
+                    except Exception:
+                        pass
+                    try:
+                        events.close()
+                    except OSError:
+                        pass
+                    buffers["events"] = b""
+                    try:
+                        events = _connect_hypr_events()
+                    except OSError as error:
+                        print(f"ventanas: hypr events reconnect failed: {error}", file=sys.stderr)
+                        return 1
+                    selector.register(events, selectors.EVENT_READ, "events")
+                    _safe(sync_titlebars)
+                    _safe(reveal_covered_windows)
+                    continue
                 *lines, buffers[source] = (buffers[source] + chunk).split(b"\n")
                 for raw in lines:
                     line = raw.decode("utf-8", errors="replace").strip()

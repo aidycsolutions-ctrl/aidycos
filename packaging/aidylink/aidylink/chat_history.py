@@ -106,12 +106,13 @@ def _take_pending(
 
 
 class ChatHideStore:
-    """Message ids this installation should not show again."""
+    """Message ids and whole chats this installation should not show again."""
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self._hidden: dict[int, set[int]] = {}
         self._cleared: dict[int, int] = {}
+        self._hidden_chats: set[int] = set()
         self.load()
 
     def load(self) -> None:
@@ -123,6 +124,7 @@ class ChatHideStore:
             return
         hidden = raw.get("hidden")
         cleared = raw.get("cleared_before")
+        hidden_chats = raw.get("hidden_chats")
         if isinstance(hidden, dict):
             for key, values in hidden.items():
                 chat_id = _positive_int(key)
@@ -137,11 +139,16 @@ class ChatHideStore:
                 floor = _positive_int(value)
                 if chat_id is not None and floor is not None:
                     self._cleared[chat_id] = floor
+        if isinstance(hidden_chats, list):
+            self._hidden_chats = {
+                chat_id for value in hidden_chats if (chat_id := _positive_int(value))
+            }
 
     def save(self) -> None:
         payload = {
             "hidden": {str(chat_id): sorted(ids) for chat_id, ids in self._hidden.items() if ids},
             "cleared_before": {str(chat_id): floor for chat_id, floor in self._cleared.items() if floor > 0},
+            "hidden_chats": sorted(self._hidden_chats),
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(self.path.suffix + f".{os.getpid()}.tmp")
@@ -181,4 +188,30 @@ class ChatHideStore:
             self._hidden[chat_id] = leftover
         else:
             self._hidden.pop(chat_id, None)
+        self.save()
+
+    def is_chat_hidden(self, chat_id: int) -> bool:
+        return int(chat_id) in self._hidden_chats
+
+    def hide_chat(self, chat_id: int, *, through_message_id: int = 0) -> None:
+        """Remove a conversation from this installation's sidebar."""
+        chat_id = int(chat_id)
+        if chat_id <= 0:
+            return
+        self._hidden_chats.add(chat_id)
+        floor = _positive_int(through_message_id) or 0
+        if floor > self._cleared.get(chat_id, 0):
+            self._cleared[chat_id] = floor
+            leftover = {mid for mid in self._hidden.get(chat_id, set()) if mid > floor}
+            if leftover:
+                self._hidden[chat_id] = leftover
+            else:
+                self._hidden.pop(chat_id, None)
+        self.save()
+
+    def unhide_chat(self, chat_id: int) -> None:
+        chat_id = int(chat_id)
+        if chat_id not in self._hidden_chats:
+            return
+        self._hidden_chats.discard(chat_id)
         self.save()

@@ -26,9 +26,10 @@ _BLOCK_RE = re.compile(
     re.escape(MARKER_BEGIN) + r".*?" + re.escape(MARKER_END) + r"\n?",
     re.DOTALL,
 )
-# Super+F1/F2/F3 used to change the music player, which would also fire.
+# Super+F1/F2/F3 and bare F1/F2/F3 used to change Strawberry volume (and launch
+# the player). That stacks with system volume and steals F1 from AidyC/web.
 _PLAYER_VOLUME_RE = re.compile(
-    r"(?m)^[ \t]*bind\w*[ \t]*=[ \t]*SUPER,[ \t]*F[123],[ \t]*exec,[ \t]*"
+    r"(?m)^[ \t]*bind\w*[ \t]*=[ \t]*(?:SUPER)?,[ \t]*F[123],[ \t]*exec,[ \t]*"
     r"jugoo action (?:musicVolumeUp|musicVolumeDown|musicMuteToggle)[ \t]*\n?"
 )
 
