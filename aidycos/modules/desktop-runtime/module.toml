@@ -9,4 +9,6 @@ apt = [
   "xdg-desktop-portal",
   "xdg-desktop-portal-gtk",
   "swaybg",
+  # gdbus: `jugoo action` forwards key binds to the running shell over D-Bus.
+  "libglib2.0-bin",
 ]

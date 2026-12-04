@@ -1,6 +1,51 @@
 #!/bin/sh
 set -eu
 
+# Fast path for `jugoo action NAME…` (Super+Space, Super+R, Alt+F4…): when the
+# shell is already running, its GApplication exports every action on D-Bus, so
+# one gdbus call (a few ms) replaces starting Python and importing the whole
+# GTK shell (~0.5 s per key press) just to forward the action.
+# Returns 1 to fall back to Python (shell not running, gdbus missing, unknown
+# or special action such as `restart`) before anything was activated.
+JUGOO_BUS_NAME=com.jugoo.Shell
+JUGOO_BUS_PATH=/com/jugoo/Shell
+jugoo_fast_action() {
+  [ "${JUGOO_NO_FAST_ACTION:-}" = "" ] || return 1
+  [ "$#" -ge 1 ] || return 1
+  for name in "$@"; do
+    case "$name" in
+      ''|-*|list|*[!A-Za-z0-9-]*) return 1 ;;
+    esac
+  done
+  command -v gdbus >/dev/null 2>&1 || return 1
+  exported=$(gdbus call --session --timeout 1 --dest "$JUGOO_BUS_NAME" \
+    --object-path "$JUGOO_BUS_PATH" --method org.gtk.Actions.List 2>/dev/null) || return 1
+  for name in "$@"; do
+    case "$exported" in
+      *"'$name'"*) ;;
+      *) return 1 ;;
+    esac
+  done
+  for name in "$@"; do
+    # No Python fallback past this point: a retry could toggle twice.
+    gdbus call --session --timeout 2 --dest "$JUGOO_BUS_NAME" \
+      --object-path "$JUGOO_BUS_PATH" --method org.gtk.Actions.Activate \
+      "$name" '[]' '{}' >/dev/null || return 2
+  done
+  return 0
+}
+
+if [ "${1:-}" = "action" ] && [ "$#" -ge 2 ]; then
+  shift
+  status=0
+  jugoo_fast_action "$@" || status=$?
+  case "$status" in
+    0) exit 0 ;;
+    2) echo "jugoo: no se pudo enviar la acción a la barra: $*" >&2; exit 1 ;;
+  esac
+  set -- action "$@"
+fi
+
 # Prefer the system-managed checkout so aidycos-update always takes effect.
 # If the user tree already has newer AidyCOS bar modules not yet in /opt
 # (e.g. hostname widget before a sudo deploy), use the user tree temporarily.

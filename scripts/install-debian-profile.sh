@@ -1108,6 +1108,8 @@ HYPR_CONF="${HYPR_DIR}/hyprland.conf"
 HYPR_AIDYCOS_CONF="${HYPR_DIR}/aidycos.conf"
 HYPR_WINDOWS_CONF="${HYPR_DIR}/config/jugoo_ventanas.conf"
 HYPR_HYPERBARS_CONF="${HYPR_DIR}/config/jugoo_hyprbars.conf"
+HYPR_ANIMATIONS_CONF="${HYPR_DIR}/config/aidycos_animaciones.conf"
+HYPR_ANIMATIONS_SOURCE='source = ~/.config/hypr/config/aidycos_animaciones.conf'
 mkdir -p "${HYPR_DIR}" "${HYPR_DIR}/config" "${HYPR_DIR}/scripts"
 CAPTURE_SCRIPT="${HOME}/.local/bin/captura.sh"
 mkdir -p "$(dirname "${CAPTURE_SCRIPT}")"
@@ -1125,6 +1127,11 @@ if [[ -e "${HYPR_WINDOWS_CONF}" ]] && ! cmp -s "${ROOT}/packaging/hyprland/confi
   cp -a "${HYPR_WINDOWS_CONF}" "${HYPR_WINDOWS_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
 fi
 install -m 0644 "${ROOT}/packaging/hyprland/config/jugoo_ventanas.conf" "${HYPR_WINDOWS_CONF}"
+# Short animations: without them Hyprland uses 800 ms per transition.
+if [[ -e "${HYPR_ANIMATIONS_CONF}" ]] && ! cmp -s "${ROOT}/packaging/hyprland/config/aidycos_animaciones.conf" "${HYPR_ANIMATIONS_CONF}"; then
+  cp -a "${HYPR_ANIMATIONS_CONF}" "${HYPR_ANIMATIONS_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
+fi
+install -m 0644 "${ROOT}/packaging/hyprland/config/aidycos_animaciones.conf" "${HYPR_ANIMATIONS_CONF}"
 sudo install -m 0755 "${ROOT}/packaging/hyprland/aidycos-prefer-external-display" /usr/local/bin/aidycos-prefer-external-display
 sudo install -m 0755 "${ROOT}/packaging/hyprland/aidycos-numlock" /usr/local/bin/aidycos-numlock
 
@@ -1386,6 +1393,15 @@ elif [[ -f "${HYPR_AIDYCOS_CONF}" ]] && ! grep -qF 'source = ~/.config/hypr/conf
   printf 'source = ~/.config/hypr/config/jugoo_ventanas.conf\n' >>"${HYPR_AIDYCOS_CONF}"
 elif [[ ! -f "${HYPR_AIDYCOS_CONF}" ]]; then
   printf '\nsource = ~/.config/hypr/config/jugoo_ventanas.conf\n' >>"${HYPR_CONF}"
+fi
+
+# Load AidyCOS animations once (aidycos.conf is sourced at the end of hyprland.conf).
+if [[ -f "${HYPR_AIDYCOS_CONF}" ]]; then
+  if ! grep -qF "${HYPR_ANIMATIONS_SOURCE}" "${HYPR_AIDYCOS_CONF}"; then
+    printf '\n# Animaciones cortas de AidyCOS.\n%s\n' "${HYPR_ANIMATIONS_SOURCE}" >>"${HYPR_AIDYCOS_CONF}"
+  fi
+elif ! grep -qF "${HYPR_ANIMATIONS_SOURCE}" "${HYPR_CONF}" 2>/dev/null; then
+  printf '\n# Animaciones cortas de AidyCOS.\n%s\n' "${HYPR_ANIMATIONS_SOURCE}" >>"${HYPR_CONF}"
 fi
 
 # Alt+Tab must be owned only by jugoo_ventanas.conf. Skel hyprland.conf still ships
