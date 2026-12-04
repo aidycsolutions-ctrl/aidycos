@@ -318,6 +318,12 @@ class HyprbarsCompileIntegrationTests(unittest.TestCase):
             self.assertEqual(result2.returncode, 0, result2.stderr + result2.stdout)
 
     def test_live_plugin_load_when_session_available(self) -> None:
+        # Opt-in only: this rebuilds ~/.local/lib/jugoo/hyprbars.so, unloads and
+        # reloads the plugin and runs `hyprctl reload` in the user's real
+        # desktop. Running it as part of the normal suite left apps failing to
+        # open while the session was mid-reload.
+        if os.environ.get("AIDYCOS_LIVE_HYPR_TESTS") != "1":
+            self.skipTest("set AIDYCOS_LIVE_HYPR_TESTS=1 to touch the live Hyprland session")
         if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
             self.skipTest("no live Hyprland session")
         if not (self.has_dev and self.has_gpp and self.has_pkg):
