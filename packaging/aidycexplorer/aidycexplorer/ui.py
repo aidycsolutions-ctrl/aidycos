@@ -8,11 +8,13 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
 from .branding import apply_branding, load_logo_pixbuf
 from .fs import (
     DirEntry,
+    content_type_for,
     copy_entry,
     delete_path,
     delete_trash_item,
@@ -20,6 +22,7 @@ from .fs import (
     format_mtime,
     human_size,
     icon_name_for,
+    is_image_path,
     list_directory,
     list_trash,
     make_directory,
@@ -39,6 +42,21 @@ INK = "#E8F4F8"
 MUTED = "#8AA0A8"
 CYAN = "#19D3F5"
 
+# ListStore columns
+COL_ICON = 0
+COL_NAME = 1
+COL_SIZE = 2
+COL_MTIME = 3
+COL_PATH = 4
+COL_IS_DIR = 5
+COL_TRASH = 6
+COL_ORIGIN = 7
+COL_PIXBUF = 8
+
+ICON_VIEW_SIZE = 96
+THUMB_SIZE = 88
+PREVIEW_MAX = 420
+
 
 def _install_style() -> None:
     css = Gtk.CssProvider()
@@ -46,7 +64,7 @@ def _install_style() -> None:
         f"""
         window.aidycexplorer, window.aidycexplorer * {{ color: {INK}; }}
         window.aidycexplorer {{ background: {BG}; }}
-        .explorer-toolbar, .explorer-sidebar {{ background: {PANEL}; }}
+        .explorer-toolbar, .explorer-sidebar, .explorer-preview {{ background: {PANEL}; }}
         .explorer-toolbar {{ padding: 8px; }}
         entry {{ background: #0c1216; color: {INK}; }}
         button.explorer-btn {{
@@ -56,11 +74,19 @@ def _install_style() -> None:
             padding: 4px 8px;
         }}
         button.explorer-btn:disabled {{ color: {MUTED}; }}
+        button.explorer-btn:checked {{
+            background: #0e6f86;
+            color: #ffffff;
+        }}
         .explorer-sidebar row {{ padding: 6px 10px; }}
         .explorer-sidebar row:selected {{ background: #0e6f86; }}
         treeview {{ background: {BG}; color: {INK}; }}
         treeview:selected, treeview:selected:focus {{ background: #0e6f86; color: {INK}; }}
+        .view {{ background: {BG}; color: {INK}; }}
         .explorer-status {{ color: {MUTED}; padding: 4px 10px; }}
+        .explorer-preview {{ padding: 10px; border-left: 1px solid #1a2c34; }}
+        .explorer-preview-title {{ color: {INK}; font-weight: bold; }}
+        .explorer-preview-meta {{ color: {MUTED}; }}
         """.encode()
     )
     screen = Gdk.Screen.get_default()
@@ -72,16 +98,95 @@ def _install_style() -> None:
         )
 
 
+def _load_theme_pixbuf(icon_name: str, size: int) -> GdkPixbuf.Pixbuf | None:
+    theme = Gtk.IconTheme.get_default()
+    try:
+        return theme.load_icon(icon_name, size, Gtk.IconLookupFlags.USE_BUILTIN)
+    except GLib.Error:
+        try:
+            return theme.load_icon("text-x-generic", size, Gtk.IconLookupFlags.USE_BUILTIN)
+        except GLib.Error:
+            return None
+
+
+def _thumb_pixbuf(path: Path, size: int = THUMB_SIZE) -> GdkPixbuf.Pixbuf | None:
+    if not is_image_path(path) or not path.is_file():
+        return None
+    try:
+        return GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), size, size, True)
+    except GLib.Error:
+        return None
+
+
+def _preview_pixbuf(path: Path, max_side: int = PREVIEW_MAX) -> GdkPixbuf.Pixbuf | None:
+    if not is_image_path(path) or not path.is_file():
+        return None
+    try:
+        return GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), max_side, max_side, True)
+    except GLib.Error:
+        return None
+
+
+def _apps_for_path(path: Path) -> list[Gio.AppInfo]:
+    content = content_type_for(path)
+    seen: set[str] = set()
+    seen_names: set[str] = set()
+    apps: list[Gio.AppInfo] = []
+
+    def add(candidates) -> None:
+        for app in candidates or []:
+            key = app.get_id() or app.get_executable() or app.get_name()
+            label = (app.get_display_name() or app.get_name() or "").casefold()
+            if not key or key in seen or (label and label in seen_names):
+                continue
+            seen.add(key)
+            if label:
+                seen_names.add(label)
+            apps.append(app)
+
+    for getter in (Gio.AppInfo.get_recommended_for_type, Gio.AppInfo.get_all_for_type):
+        try:
+            add(getter(content))
+        except GLib.Error:
+            pass
+    if not apps:
+        # Minimal installs may not advertise MIME handlers; still offer apps
+        # that claim the type or any URI-capable launcher (Firefox, AidyChat…).
+        try:
+            everyone = Gio.AppInfo.get_all() or []
+        except GLib.Error:
+            everyone = []
+        typed = []
+        for app in everyone:
+            try:
+                supported = list(app.get_supported_types() or [])
+            except (AttributeError, GLib.Error):
+                supported = []
+            if content in supported:
+                typed.append(app)
+        add(typed)
+        if not apps:
+            add(
+                [
+                    app
+                    for app in everyone
+                    if app.supports_uris() and not app.get_nodisplay()
+                ]
+            )
+    return apps
+
+
 class ExplorerWindow(Gtk.Window):
     def __init__(self, start: Path, *, mode: str = "path", select: str | None = None) -> None:
         super().__init__(title="AidyCExplorer")
-        self.set_default_size(980, 640)
+        self.set_default_size(1180, 680)
         self.get_style_context().add_class("aidycexplorer")
         apply_branding(self)
 
         self.mode = "path"
         self.current = start
         self.show_hidden = False
+        self.view_mode = "list"
         self.history: list[tuple[str, Path]] = []
         self.history_index = -1
         self.clipboard: list[Path] = []
@@ -91,48 +196,69 @@ class ExplorerWindow(Gtk.Window):
         self._sort_desc = False
         self._press_path: Gtk.TreePath | None = None
         self._drop_dest: Path | str | None = None
+        self._syncing_selection = False
 
-        self.store = Gtk.ListStore(str, str, str, str, str, bool, str, str)
-        self.view = Gtk.TreeView(model=self.store)
-        self.view.set_headers_clickable(True)
-        self.view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
-        self.view.connect("row-activated", self._on_activated)
-        # The drag source must be set before our own button-press handler so
-        # it still sees presses we keep away from the tree view.
-        self._setup_drag_source()
-        self.view.connect("button-press-event", self._on_button_press)
-        self.view.connect("button-release-event", self._on_button_release)
-        self.view.connect("drag-begin", self._on_drag_begin)
-        self.view.connect("drag-data-get", self._on_drag_data_get)
-        self.view.connect("drag-end", self._on_drag_end)
-        self.view.drag_dest_set(0, [], Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
-        self.view.drag_dest_add_uri_targets()
-        self.view.connect("drag-motion", self._on_view_drag_motion)
-        self.view.connect("drag-drop", self._on_view_drag_drop)
-        self.view.connect("drag-data-received", self._on_drop_received)
-        self.view.get_selection().connect("changed", lambda *_args: self._update_status())
+        self.store = Gtk.ListStore(str, str, str, str, str, bool, str, str, GdkPixbuf.Pixbuf)
+        self.list_view = Gtk.TreeView(model=self.store)
+        self.list_view.set_headers_clickable(True)
+        self.list_view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        self.list_view.connect("row-activated", self._on_list_activated)
+        self.list_view.connect("button-press-event", self._on_list_button_press)
+        self.list_view.connect("button-release-event", self._on_button_release)
+        self.list_view.get_selection().connect("changed", self._on_selection_changed)
 
         for title, column_id, sort_key, expand in (
-            ("Nombre", 1, "name", True),
-            ("Tamaño", 2, "size", False),
-            ("Modificado", 3, "mtime", False),
+            ("Nombre", COL_NAME, "name", True),
+            ("Tamaño", COL_SIZE, "size", False),
+            ("Modificado", COL_MTIME, "mtime", False),
         ):
             renderer = Gtk.CellRendererText()
             column = Gtk.TreeViewColumn(title, renderer, text=column_id)
-            if column_id == 1:
+            if column_id == COL_NAME:
                 icon = Gtk.CellRendererPixbuf()
                 column.pack_start(icon, False)
-                column.add_attribute(icon, "icon_name", 0)
+                column.add_attribute(icon, "icon_name", COL_ICON)
                 column.reorder(icon, 0)
             column.set_resizable(True)
             column.set_expand(expand)
             column.set_clickable(True)
             column.connect("clicked", self._on_sort, sort_key)
-            self.view.append_column(column)
+            self.list_view.append_column(column)
 
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroll.add(self.view)
+        self.icon_view = Gtk.IconView(model=self.store)
+        self.icon_view.set_pixbuf_column(COL_PIXBUF)
+        self.icon_view.set_text_column(COL_NAME)
+        self.icon_view.set_item_width(120)
+        self.icon_view.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
+        self.icon_view.set_activate_on_single_click(False)
+        self.icon_view.connect("item-activated", self._on_icon_activated)
+        self.icon_view.connect("selection-changed", self._on_selection_changed)
+        self.icon_view.connect("button-press-event", self._on_icon_button_press)
+
+        self._setup_drag_on(self.list_view)
+        self._setup_drag_on(self.icon_view)
+        self.list_view.drag_dest_set(0, [], Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.list_view.drag_dest_add_uri_targets()
+        self.list_view.connect("drag-motion", self._on_list_drag_motion)
+        self.list_view.connect("drag-drop", self._on_list_drag_drop)
+        self.list_view.connect("drag-data-received", self._on_drop_received)
+        self.icon_view.drag_dest_set(0, [], Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.icon_view.drag_dest_add_uri_targets()
+        self.icon_view.connect("drag-motion", self._on_icon_drag_motion)
+        self.icon_view.connect("drag-drop", self._on_icon_drag_drop)
+        self.icon_view.connect("drag-data-received", self._on_drop_received)
+
+        list_scroll = Gtk.ScrolledWindow()
+        list_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        list_scroll.add(self.list_view)
+        icon_scroll = Gtk.ScrolledWindow()
+        icon_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        icon_scroll.add(self.icon_view)
+
+        self.view_stack = Gtk.Stack()
+        self.view_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.view_stack.add_named(list_scroll, "list")
+        self.view_stack.add_named(icon_scroll, "icons")
 
         self.places = Gtk.ListBox()
         self.places.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -150,9 +276,34 @@ class ExplorerWindow(Gtk.Window):
         side_scroll.set_size_request(200, -1)
         side_scroll.get_style_context().add_class("explorer-sidebar")
 
+        self.preview_image = Gtk.Image()
+        self.preview_image.set_halign(Gtk.Align.CENTER)
+        self.preview_title = Gtk.Label(label="Sin selección")
+        self.preview_title.set_line_wrap(True)
+        self.preview_title.set_max_width_chars(28)
+        self.preview_title.set_xalign(0)
+        self.preview_title.get_style_context().add_class("explorer-preview-title")
+        self.preview_meta = Gtk.Label(label="Selecciona un archivo para previsualizarlo.")
+        self.preview_meta.set_line_wrap(True)
+        self.preview_meta.set_max_width_chars(28)
+        self.preview_meta.set_xalign(0)
+        self.preview_meta.get_style_context().add_class("explorer-preview-meta")
+        preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        preview.get_style_context().add_class("explorer-preview")
+        preview.set_size_request(260, -1)
+        preview.pack_start(self.preview_image, True, True, 0)
+        preview.pack_start(self.preview_title, False, False, 0)
+        preview.pack_start(self.preview_meta, False, False, 0)
+        self.preview_box = preview
+
+        center = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        center.pack1(self.view_stack, True, False)
+        center.pack2(self.preview_box, False, False)
+        center.set_position(820)
+
         pane = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         pane.pack1(side_scroll, False, False)
-        pane.pack2(scroll, True, False)
+        pane.pack2(center, True, False)
 
         self.status = Gtk.Label(label="")
         self.status.set_xalign(0)
@@ -166,7 +317,12 @@ class ExplorerWindow(Gtk.Window):
 
         self.connect("key-press-event", self._on_key)
         self._refresh_places()
+        self._set_view_mode("list")
         self._navigate(mode, start, select=select)
+
+    @property
+    def view(self) -> Gtk.Widget:
+        return self.list_view if self.view_mode == "list" else self.icon_view
 
     def _build_toolbar(self) -> Gtk.Box:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -191,9 +347,22 @@ class ExplorerWindow(Gtk.Window):
 
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Buscar")
-        self.search.set_width_chars(16)
+        self.search.set_width_chars(14)
         self.search.connect("search-changed", lambda *_a: self._reload())
         bar.pack_start(self.search, False, False, 0)
+
+        self.list_mode_button = Gtk.ToggleButton()
+        self.list_mode_button.set_image(Gtk.Image.new_from_icon_name("view-list-symbolic", Gtk.IconSize.BUTTON))
+        self.list_mode_button.set_tooltip_text("Vista de lista")
+        self.list_mode_button.get_style_context().add_class("explorer-btn")
+        self.list_mode_button.connect("toggled", self._on_list_mode_toggled)
+        self.icons_mode_button = Gtk.ToggleButton()
+        self.icons_mode_button.set_image(Gtk.Image.new_from_icon_name("view-grid-symbolic", Gtk.IconSize.BUTTON))
+        self.icons_mode_button.set_tooltip_text("Iconos grandes")
+        self.icons_mode_button.get_style_context().add_class("explorer-btn")
+        self.icons_mode_button.connect("toggled", self._on_icons_mode_toggled)
+        bar.pack_start(self.list_mode_button, False, False, 0)
+        bar.pack_start(self.icons_mode_button, False, False, 0)
 
         self.hidden_button = Gtk.ToggleButton(label="Ocultos")
         self.hidden_button.get_style_context().add_class("explorer-btn")
@@ -209,6 +378,36 @@ class ExplorerWindow(Gtk.Window):
         button.get_style_context().add_class("explorer-btn")
         button.connect("clicked", handler)
         return button
+
+    def _on_list_mode_toggled(self, button: Gtk.ToggleButton) -> None:
+        if button.get_active():
+            self._set_view_mode("list")
+        elif self.view_mode == "list":
+            button.set_active(True)
+
+    def _on_icons_mode_toggled(self, button: Gtk.ToggleButton) -> None:
+        if button.get_active():
+            self._set_view_mode("icons")
+        elif self.view_mode == "icons":
+            button.set_active(True)
+
+    def _set_view_mode(self, mode: str) -> None:
+        if mode not in {"list", "icons"}:
+            return
+        selected = {str(row["path"]) for row in self._selected_rows()}
+        self.view_mode = mode
+        self.view_stack.set_visible_child_name(mode)
+        self.list_mode_button.handler_block_by_func(self._on_list_mode_toggled)
+        self.icons_mode_button.handler_block_by_func(self._on_icons_mode_toggled)
+        try:
+            self.list_mode_button.set_active(mode == "list")
+            self.icons_mode_button.set_active(mode == "icons")
+        finally:
+            self.list_mode_button.handler_unblock_by_func(self._on_list_mode_toggled)
+            self.icons_mode_button.handler_unblock_by_func(self._on_icons_mode_toggled)
+        if selected:
+            self._select_paths(selected)
+        self.view.grab_focus()
 
     def _navigate(self, mode: str, path: Path, *, record: bool = True, select: str | None = None) -> None:
         path = Path(path)
@@ -241,12 +440,19 @@ class ExplorerWindow(Gtk.Window):
         except OSError as exc:
             self._error(f"No se puede abrir:\n{exc}")
             self._update_status()
+            self._update_preview([])
             return
         query = self.search.get_text().strip().casefold()
         if query:
             entries = [entry for entry in entries if query in entry.name.casefold()]
         entries = self._sorted(entries)
         for entry in entries:
+            pixbuf = None if entry.is_dir else _thumb_pixbuf(entry.path)
+            if pixbuf is None:
+                pixbuf = _load_theme_pixbuf(icon_name_for(entry), ICON_VIEW_SIZE)
+            if pixbuf is None:
+                pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, ICON_VIEW_SIZE, ICON_VIEW_SIZE)
+                pixbuf.fill(0x00000000)
             self.store.append(
                 [
                     icon_name_for(entry),
@@ -257,12 +463,14 @@ class ExplorerWindow(Gtk.Window):
                     entry.is_dir,
                     entry.trash_name,
                     entry.origin,
+                    pixbuf,
                 ]
             )
         if self._pending_select:
             self._select_named(self._pending_select)
             self._pending_select = None
         self._update_status()
+        self._update_preview(self._selected_rows())
         self._mark_place()
 
     def _sorted(self, entries: list[DirEntry]) -> list[DirEntry]:
@@ -286,17 +494,27 @@ class ExplorerWindow(Gtk.Window):
         self._reload()
 
     def _selected_rows(self) -> list[dict[str, object]]:
-        _model, paths = self.view.get_selection().get_selected_rows()
         rows: list[dict[str, object]] = []
-        for tree_path in paths:
-            iterator = self.store.get_iter(tree_path)
+        iterators: list = []
+        if self.view_mode == "list":
+            selection = self.list_view.get_selection()
+            if selection is None:
+                return rows
+            _model, paths = selection.get_selected_rows()
+            iterators = [self.store.get_iter(path) for path in paths]
+        else:
+            for path in self.icon_view.get_selected_items() or []:
+                iterators.append(self.store.get_iter(path))
+        for iterator in iterators:
+            if iterator is None:
+                continue
             rows.append(
                 {
-                    "name": self.store.get_value(iterator, 1),
-                    "path": Path(self.store.get_value(iterator, 4)),
-                    "is_dir": bool(self.store.get_value(iterator, 5)),
-                    "trash_name": self.store.get_value(iterator, 6) or "",
-                    "origin": self.store.get_value(iterator, 7) or "",
+                    "name": self.store.get_value(iterator, COL_NAME),
+                    "path": Path(self.store.get_value(iterator, COL_PATH)),
+                    "is_dir": bool(self.store.get_value(iterator, COL_IS_DIR)),
+                    "trash_name": self.store.get_value(iterator, COL_TRASH) or "",
+                    "origin": self.store.get_value(iterator, COL_ORIGIN) or "",
                 }
             )
         return rows
@@ -304,12 +522,54 @@ class ExplorerWindow(Gtk.Window):
     def _select_named(self, name: str) -> None:
         iterator = self.store.get_iter_first()
         while iterator is not None:
-            if self.store.get_value(iterator, 1) == name:
-                tree_path = self.store.get_path(iterator)
-                self.view.get_selection().select_path(tree_path)
-                self.view.scroll_to_cell(tree_path, None, True, 0.3, 0)
+            if self.store.get_value(iterator, COL_NAME) == name:
+                self._select_paths({self.store.get_value(iterator, COL_PATH)})
                 return
             iterator = self.store.iter_next(iterator)
+
+    def _select_paths(self, targets: set[str]) -> None:
+        self._syncing_selection = True
+        try:
+            if self.view_mode == "list":
+                selection = self.list_view.get_selection()
+                if selection is None:
+                    return
+                selection.unselect_all()
+                iterator = self.store.get_iter_first()
+                first = None
+                while iterator is not None:
+                    if self.store.get_value(iterator, COL_PATH) in targets:
+                        path = self.store.get_path(iterator)
+                        selection.select_path(path)
+                        if first is None:
+                            first = path
+                    iterator = self.store.iter_next(iterator)
+                if first is not None:
+                    self.list_view.scroll_to_cell(first, None, True, 0.3, 0)
+            else:
+                self.icon_view.unselect_all()
+                iterator = self.store.get_iter_first()
+                first = None
+                while iterator is not None:
+                    if self.store.get_value(iterator, COL_PATH) in targets:
+                        path = self.store.get_path(iterator)
+                        self.icon_view.select_path(path)
+                        if first is None:
+                            first = path
+                    iterator = self.store.iter_next(iterator)
+                if first is not None:
+                    self.icon_view.scroll_to_path(first, True, 0.3, 0.0)
+        finally:
+            self._syncing_selection = False
+        self._update_status()
+        self._update_preview(self._selected_rows())
+
+    def _on_selection_changed(self, *_args) -> None:
+        if self._syncing_selection:
+            return
+        rows = self._selected_rows()
+        self._update_status()
+        self._update_preview(rows)
 
     def _update_status(self) -> None:
         selected = self._selected_rows()
@@ -321,6 +581,45 @@ class ExplorerWindow(Gtk.Window):
             self.status.set_text(f"{len(selected)} seleccionados · {total} elementos")
             return
         self.status.set_text(f"{total} elementos")
+
+    def _update_preview(self, rows: list[dict[str, object]]) -> None:
+        if len(rows) != 1:
+            self.preview_image.clear()
+            if not rows:
+                self.preview_title.set_text("Sin selección")
+                self.preview_meta.set_text("Selecciona un archivo para previsualizarlo.")
+            else:
+                self.preview_title.set_text(f"{len(rows)} elementos")
+                self.preview_meta.set_text("Selecciona uno solo para ver la previsualización.")
+            return
+        row = rows[0]
+        path = Path(str(row["path"]))
+        self.preview_title.set_text(str(row["name"]))
+        if row["is_dir"]:
+            self.preview_image.set_from_icon_name("folder", Gtk.IconSize.DIALOG)
+            self.preview_meta.set_text(f"Carpeta\n{path}")
+            return
+        size = human_size(path.stat().st_size) if path.exists() else "—"
+        meta = f"{content_type_for(path)}\n{size}\n{path}"
+        pixbuf = _preview_pixbuf(path)
+        if pixbuf is not None:
+            self.preview_image.set_from_pixbuf(pixbuf)
+            self.preview_meta.set_text(meta)
+            return
+        self.preview_image.set_from_icon_name(
+            icon_name_for(
+                DirEntry(
+                    name=str(row["name"]),
+                    path=path,
+                    is_dir=False,
+                    size=None,
+                    mtime=0,
+                    hidden=False,
+                )
+            ),
+            Gtk.IconSize.DIALOG,
+        )
+        self.preview_meta.set_text(meta + "\nSin previsualización de imagen.")
 
     def _update_nav_buttons(self) -> None:
         self.back_button.set_sensitive(self.history_index > 0)
@@ -368,18 +667,27 @@ class ExplorerWindow(Gtk.Window):
             return
         self._navigate(mode, path)
 
-    def _on_activated(self, _view, tree_path, _column) -> None:
+    def _on_list_activated(self, _view, tree_path, _column) -> None:
+        self._activate_path(tree_path)
+
+    def _on_icon_activated(self, _view, tree_path) -> None:
+        self._activate_path(tree_path)
+
+    def _activate_path(self, tree_path: Gtk.TreePath) -> None:
         iterator = self.store.get_iter(tree_path)
-        path = Path(self.store.get_value(iterator, 4))
-        is_dir = bool(self.store.get_value(iterator, 5))
+        path = Path(self.store.get_value(iterator, COL_PATH))
+        is_dir = bool(self.store.get_value(iterator, COL_IS_DIR))
         if is_dir:
             self._navigate("path", path)
             return
         self._open_file(path)
 
-    def _open_file(self, path: Path) -> None:
+    def _open_file(self, path: Path, app: Gio.AppInfo | None = None) -> None:
         try:
-            launched = Gio.AppInfo.launch_default_for_uri(path.as_uri(), None)
+            if app is not None:
+                launched = app.launch_uris([path.as_uri()], None)
+            else:
+                launched = Gio.AppInfo.launch_default_for_uri(path.as_uri(), None)
         except GLib.Error as exc:
             self._error(str(exc))
             return
@@ -424,12 +732,10 @@ class ExplorerWindow(Gtk.Window):
                 return
         self.places.unselect_all()
 
-    def _on_button_press(self, widget: Gtk.TreeView, event: Gdk.EventButton) -> bool:
+    def _on_list_button_press(self, widget: Gtk.TreeView, event: Gdk.EventButton) -> bool:
         self._press_path = None
         modifiers = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
         if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS and not (event.state & modifiers):
-            # Pressing on a row of a multi-selection starts a drag of all of
-            # them; only a plain click (release without drag) narrows it.
             found = widget.get_path_at_pos(int(event.x), int(event.y))
             selection = widget.get_selection()
             if found is not None and selection.count_selected_rows() > 1 and selection.path_is_selected(found[0]):
@@ -447,14 +753,30 @@ class ExplorerWindow(Gtk.Window):
         self._popup(event)
         return True
 
+    def _on_icon_button_press(self, widget: Gtk.IconView, event: Gdk.EventButton) -> bool:
+        if event.button != 3:
+            return False
+        path = widget.get_path_at_pos(int(event.x), int(event.y))
+        if path is not None and not widget.path_is_selected(path):
+            widget.unselect_all()
+            widget.select_path(path)
+        self._popup(event)
+        return True
+
     # --- Arrastrar y soltar -------------------------------------------------
+
+    def _setup_drag_on(self, widget: Gtk.Widget) -> None:
+        widget.connect("drag-begin", self._on_drag_begin)
+        widget.connect("drag-data-get", self._on_drag_data_get)
+        widget.connect("drag-end", self._on_drag_end)
 
     def _setup_drag_source(self) -> None:
         actions = Gdk.DragAction.COPY
         if self.mode != "trash":
             actions |= Gdk.DragAction.MOVE | Gdk.DragAction.LINK
-        self.view.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], actions)
-        self.view.drag_source_add_uri_targets()
+        for widget in (self.list_view, self.icon_view):
+            widget.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], actions)
+            widget.drag_source_add_uri_targets()
 
     def _on_button_release(self, widget: Gtk.TreeView, event: Gdk.EventButton) -> bool:
         if self._press_path is None or event.button != 1:
@@ -466,15 +788,15 @@ class ExplorerWindow(Gtk.Window):
         self._press_path = None
         return True
 
-    def _on_drag_begin(self, _widget: Gtk.TreeView, context: Gdk.DragContext) -> None:
+    def _on_drag_begin(self, _widget, context: Gdk.DragContext) -> None:
         self._press_path = None
         rows = self._selected_rows()
         if len(rows) == 1:
             iterator = self.store.get_iter_first()
             icon = "text-x-generic"
             while iterator is not None:
-                if Path(self.store.get_value(iterator, 4)) == rows[0]["path"]:
-                    icon = self.store.get_value(iterator, 0)
+                if Path(self.store.get_value(iterator, COL_PATH)) == rows[0]["path"]:
+                    icon = self.store.get_value(iterator, COL_ICON)
                     break
                 iterator = self.store.iter_next(iterator)
         else:
@@ -487,7 +809,6 @@ class ExplorerWindow(Gtk.Window):
         widget.stop_emission_by_name("drag-data-get")
 
     def _on_drag_end(self, _widget, context: Gdk.DragContext) -> None:
-        # Another program may have moved the files away; show what is left.
         if context.get_selected_action() == Gdk.DragAction.MOVE:
             self._reload()
 
@@ -496,7 +817,6 @@ class ExplorerWindow(Gtk.Window):
         if move_only:
             return Gdk.DragAction.MOVE if offered & Gdk.DragAction.MOVE else Gdk.DragAction(0)
         if Gtk.drag_get_source_widget(context) is not None:
-            # Inside AidyCExplorer: move by default, Ctrl copies.
             wanted = Gdk.DragAction.COPY if self._ctrl_held(context) else Gdk.DragAction.MOVE
         else:
             wanted = context.get_suggested_action() or Gdk.DragAction.COPY
@@ -518,29 +838,43 @@ class ExplorerWindow(Gtk.Window):
             return False
         return bool(mask & Gdk.ModifierType.CONTROL_MASK)
 
-    def _view_drop_target(self, x: int, y: int) -> tuple[Path, Gtk.TreePath | None]:
-        found = self.view.get_dest_row_at_pos(x, y)
+    def _list_drop_target(self, x: int, y: int) -> tuple[Path, Gtk.TreePath | None]:
+        found = self.list_view.get_dest_row_at_pos(x, y)
         if found is not None:
             tree_path = found[0]
             iterator = self.store.get_iter(tree_path)
-            if self.store.get_value(iterator, 5):
-                return Path(self.store.get_value(iterator, 4)), tree_path
+            if self.store.get_value(iterator, COL_IS_DIR):
+                return Path(self.store.get_value(iterator, COL_PATH)), tree_path
         return self.current, None
 
-    def _on_view_drag_motion(self, widget: Gtk.TreeView, context, x: int, y: int, time: int) -> bool:
+    def _icon_drop_target(self, x: int, y: int) -> Path:
+        path = self.icon_view.get_dest_item_at_pos(x, y)
+        if path is not None:
+            tree_path = path[0]
+            iterator = self.store.get_iter(tree_path)
+            if self.store.get_value(iterator, COL_IS_DIR):
+                return Path(self.store.get_value(iterator, COL_PATH))
+        return self.current
+
+    def _on_list_drag_motion(self, widget: Gtk.TreeView, context, x: int, y: int, time: int) -> bool:
         action = Gdk.DragAction(0)
         tree_path = None
         if self.mode != "trash":
-            _dest, tree_path = self._view_drop_target(x, y)
+            _dest, tree_path = self._list_drop_target(x, y)
             internal = Gtk.drag_get_source_widget(context) is widget
             if internal and (tree_path is None or widget.get_selection().path_is_selected(tree_path)):
-                tree_path = None  # same folder, or onto itself: nothing to do
+                tree_path = None
             else:
                 action = self._drop_action(context)
         if tree_path is not None:
             widget.set_drag_dest_row(tree_path, Gtk.TreeViewDropPosition.INTO_OR_AFTER)
         else:
             widget.set_drag_dest_row(None, Gtk.TreeViewDropPosition.BEFORE)
+        Gdk.drag_status(context, action, time)
+        return True
+
+    def _on_icon_drag_motion(self, widget: Gtk.IconView, context, x: int, y: int, time: int) -> bool:
+        action = Gdk.DragAction(0) if self.mode == "trash" else self._drop_action(context)
         Gdk.drag_status(context, action, time)
         return True
 
@@ -552,8 +886,12 @@ class ExplorerWindow(Gtk.Window):
         widget.drag_get_data(context, target, time)
         return True
 
-    def _on_view_drag_drop(self, widget: Gtk.TreeView, context, x: int, y: int, time: int) -> bool:
-        self._drop_dest = None if self.mode == "trash" else self._view_drop_target(x, y)[0]
+    def _on_list_drag_drop(self, widget: Gtk.TreeView, context, x: int, y: int, time: int) -> bool:
+        self._drop_dest = None if self.mode == "trash" else self._list_drop_target(x, y)[0]
+        return self._request_drop_data(widget, context, time)
+
+    def _on_icon_drag_drop(self, widget: Gtk.IconView, context, x: int, y: int, time: int) -> bool:
+        self._drop_dest = None if self.mode == "trash" else self._icon_drop_target(x, y)
         return self._request_drop_data(widget, context, time)
 
     def _place_drop_target(self, y: int) -> Path | str | None:
@@ -590,7 +928,6 @@ class ExplorerWindow(Gtk.Window):
         move = context.get_selected_action() == Gdk.DragAction.MOVE
         Gtk.drag_finish(context, bool(paths) and dest is not None, False, time)
         if paths and dest is not None:
-            # Copying can take a while and may show dialogs: leave the drag first.
             GLib.idle_add(self._transfer, paths, dest, move)
 
     def _transfer(self, paths: list[Path], dest: Path | str, move: bool) -> bool:
@@ -627,7 +964,9 @@ class ExplorerWindow(Gtk.Window):
     def _popup(self, event: Gdk.EventButton) -> None:
         menu = Gtk.Menu()
         rows = self._selected_rows()
-        actions = [("Abrir", self._open_selected)]
+        actions: list[tuple[str, object]] = [("Abrir", self._open_selected)]
+        if len(rows) == 1 and not rows[0]["is_dir"]:
+            actions.append(("Abrir con…", self._open_with_selected))
         if self.mode == "trash":
             actions.append(("Restaurar", self._restore_selected))
         else:
@@ -660,6 +999,58 @@ class ExplorerWindow(Gtk.Window):
             self._navigate("path", path)
             return
         self._open_file(path)
+
+    def _open_with_selected(self) -> None:
+        rows = self._selected_rows()
+        if len(rows) != 1 or rows[0]["is_dir"]:
+            return
+        path = Path(str(rows[0]["path"]))
+        apps = _apps_for_path(path)
+        if not apps:
+            self._error(f"No hay aplicaciones conocidas para {content_type_for(path)}")
+            return
+        dialog = Gtk.Dialog(title="Abrir con…", transient_for=self, flags=0)
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Abrir", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.set_default_size(420, 360)
+        box = dialog.get_content_area()
+        box.set_border_width(12)
+        box.set_spacing(8)
+        label = Gtk.Label(label=f"Abrir «{path.name}» con:")
+        label.set_xalign(0)
+        box.pack_start(label, False, False, 0)
+
+        store = Gtk.ListStore(str, object)
+        for app in apps:
+            store.append([app.get_display_name() or app.get_name() or "Aplicación", app])
+        tree = Gtk.TreeView(model=store)
+        tree.append_column(Gtk.TreeViewColumn("Aplicación", Gtk.CellRendererText(), text=0))
+        tree.get_selection().set_mode(Gtk.SelectionMode.SINGLE)
+        if store.get_iter_first() is not None:
+            tree.get_selection().select_iter(store.get_iter_first())
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_height(220)
+        scroll.add(tree)
+        box.pack_start(scroll, True, True, 0)
+
+        remember = Gtk.CheckButton(label="Usar siempre para este tipo de archivo")
+        box.pack_start(remember, False, False, 0)
+        dialog.show_all()
+        response = dialog.run()
+        _model, iterator = tree.get_selection().get_selected()
+        chosen = store.get_value(iterator, 1) if iterator is not None else None
+        use_default = remember.get_active()
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK or chosen is None:
+            return
+        if use_default:
+            try:
+                chosen.set_as_default_for_type(content_type_for(path))
+            except GLib.Error as exc:
+                self._error(str(exc))
+        self._open_file(path, app=chosen)
 
     def _copy(self) -> None:
         rows = self._selected_rows()
@@ -783,7 +1174,7 @@ class ExplorerWindow(Gtk.Window):
             return
         row = rows[0]
         path = Path(str(row["path"]))
-        kind = "Carpeta" if row["is_dir"] else (path.suffix or "Archivo")
+        kind = "Carpeta" if row["is_dir"] else content_type_for(path)
         origin = f"\nOrigen: {row['origin']}" if row["origin"] else ""
         size = "—" if row["is_dir"] else human_size(path.stat().st_size if path.exists() else None)
         self._info(f"{row['name']}\nTipo: {kind}\nTamaño: {size}\nRuta: {path}{origin}")
@@ -811,6 +1202,12 @@ class ExplorerWindow(Gtk.Window):
             return True
         if key in {"BackSpace", "Back"}:
             self._up()
+            return True
+        if ctrl and key in {"1"}:
+            self._set_view_mode("list")
+            return True
+        if ctrl and key in {"2"}:
+            self._set_view_mode("icons")
             return True
         if ctrl and key in {"l", "L"}:
             self.path_entry.grab_focus()

@@ -6,6 +6,7 @@ be tested without a display.
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import shutil
 import urllib.parse
@@ -15,6 +16,21 @@ from pathlib import Path
 
 TRASH_URI = "trash://"
 
+IMAGE_SUFFIXES = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".svg",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".ico",
+    }
+)
+
 _ICON_BY_SUFFIX = {
     ".png": "image-x-generic",
     ".jpg": "image-x-generic",
@@ -23,6 +39,9 @@ _ICON_BY_SUFFIX = {
     ".webp": "image-x-generic",
     ".svg": "image-x-generic",
     ".bmp": "image-x-generic",
+    ".tif": "image-x-generic",
+    ".tiff": "image-x-generic",
+    ".ico": "image-x-generic",
     ".mp3": "audio-x-generic",
     ".wav": "audio-x-generic",
     ".ogg": "audio-x-generic",
@@ -81,6 +100,21 @@ def icon_name_for(entry: DirEntry) -> str:
     if entry.is_dir:
         return "folder"
     return _ICON_BY_SUFFIX.get(entry.path.suffix.casefold(), "text-x-generic")
+
+
+def is_image_path(path: Path) -> bool:
+    return Path(path).suffix.casefold() in IMAGE_SUFFIXES
+
+
+def content_type_for(path: Path) -> str:
+    """Best-effort MIME type for Open With. Folders use inode/directory."""
+    path = Path(path)
+    if path.is_dir():
+        return "inode/directory"
+    guessed, _encoding = mimetypes.guess_type(str(path), strict=False)
+    if guessed:
+        return guessed
+    return "application/octet-stream"
 
 
 def validate_name(name: str) -> str:

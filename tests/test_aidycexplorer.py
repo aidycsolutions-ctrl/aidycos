@@ -11,9 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging" / "aidycexplorer"))
 
 from aidycexplorer.fs import (  # noqa: E402
+    content_type_for,
     copy_entry,
     drop_sources,
     human_size,
+    is_image_path,
     list_directory,
     list_trash,
     make_directory,
@@ -30,6 +32,21 @@ from aidycexplorer.mime import clear_directory_handler, set_directory_handler  #
 
 
 class ExplorerFsTests(unittest.TestCase):
+    def test_image_helpers(self) -> None:
+        self.assertTrue(is_image_path(Path("foto.JPG")))
+        self.assertTrue(is_image_path(Path("/tmp/a.webp")))
+        self.assertFalse(is_image_path(Path("nota.txt")))
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "docs"
+            folder.mkdir()
+            self.assertEqual(content_type_for(folder), "inode/directory")
+            note = folder / "hola.txt"
+            note.write_text("x", encoding="utf-8")
+            self.assertTrue(content_type_for(note).startswith("text/"))
+            photo = folder / "foto.png"
+            photo.write_bytes(b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(content_type_for(photo), "image/png")
+
     def test_lists_folders_first_and_hides_dotfiles(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
