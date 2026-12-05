@@ -42,6 +42,7 @@ class MediaPlayer(Gtk.Window):
         self.duration: float | None = None
         self.playing = False
         self._fullscreen = False
+        self._volume_pending = False
 
         self.playbin = Gst.ElementFactory.make("playbin", "aidyc-player")
         video_widget: Gtk.Widget | None = None
@@ -86,7 +87,7 @@ class MediaPlayer(Gtk.Window):
 
         self.volume = Gtk.VolumeButton()
         self.volume.set_value(1.0)
-        self.volume.connect("value-changed", lambda _b, value: self.playbin.set_property("volume", value))
+        self.volume.connect("value-changed", lambda *_a: self._apply_volume())
 
         self.controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.controls.set_border_width(8)
@@ -139,6 +140,7 @@ class MediaPlayer(Gtk.Window):
         self.prev_button.set_sensitive(self.index > 0)
         self.next_button.set_sensitive(self.index < len(self.playlist) - 1)
         self.playbin.set_property("uri", path.as_uri())
+        self._volume_pending = True
         self.play()
 
     def play(self) -> None:
@@ -216,8 +218,22 @@ class MediaPlayer(Gtk.Window):
             error, _debug = message.parse_error()
             self.pause()
             self._show_error(error.message)
+        elif kind == Gst.MessageType.STATE_CHANGED and message.src == self.playbin:
+            _old, new, _pending = message.parse_state_changed()
+            if new == Gst.State.PLAYING and self._volume_pending:
+                # PipeWire/PulseAudio restore the last volume they saved for
+                # "AidyCExplorer", which can be 0 (silent). Our slider wins;
+                # apply it again shortly after, once the restore has landed.
+                self._volume_pending = False
+                self._apply_volume()
+                GLib.timeout_add(400, self._apply_volume)
         elif kind == Gst.MessageType.TAG:
             self._maybe_cover(message.parse_tag())
+
+    def _apply_volume(self) -> bool:
+        self.playbin.set_property("mute", False)
+        self.playbin.set_property("volume", self.volume.get_value())
+        return GLib.SOURCE_REMOVE
 
     def _maybe_cover(self, tags) -> None:
         for name in ("image", "preview-image"):
