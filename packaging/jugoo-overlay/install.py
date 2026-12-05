@@ -2422,6 +2422,31 @@ def install_low_ram_startup(root: Path) -> None:
     )
 
 
+def aidyc_helper_supports_update(path: Path) -> bool:
+    """True when the helper can run as ``aidyc_install.py --update``."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "def update_aidyc(" in text and 'if __name__ == "__main__":' in text
+
+
+def install_aidyc_helper(root: Path, source: Path) -> bool:
+    """Put the AidyC helper in Jugoo. Return True when the file was written.
+
+    /usr/local/bin/aidyc-update runs this file with --update. Jugoo ships an
+    older copy with no update entry point: Python loads it, does nothing and
+    exits 0, so "Actualizar AidyC" looked dead. Replace any copy that cannot
+    update; keep one that already can, in case Jugoo has a newer helper.
+    """
+    installed = root / "shell/servicios/aplicaciones/aidyc_install.py"
+    if installed.exists() and aidyc_helper_supports_update(installed):
+        return False
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, installed)
+    return True
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("Uso: install.py RUTA_DE_JUGOO")
@@ -2615,11 +2640,7 @@ def main() -> None:
         "                self._persist()\n",
         "mostrar AidyC en el dock de una instalación nueva",
     )
-    installed_helper = root / "shell/servicios/aplicaciones/aidyc_install.py"
-    # Never overwrite a newer helper already present in the Jugoo checkout.
-    if not installed_helper.exists():
-        installed_helper.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(aidyc_helper, installed_helper)
+    install_aidyc_helper(root, aidyc_helper)
 
     install_system_volume_read_fallback(audio)
 
