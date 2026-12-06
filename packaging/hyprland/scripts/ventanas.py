@@ -996,6 +996,15 @@ def cmd_restore_all() -> None:
     )
 
 
+def _cancel_aidyc_followup(address: str | None = None) -> None:
+    """Stop post-login fullscreen retries (optionally for one window only)."""
+    with _aidyc_followup_lock:
+        if address:
+            _aidyc_followups.pop(normalize_address(address), None)
+        else:
+            _aidyc_followups.clear()
+
+
 def focus_and_raise(address: str) -> None:
     """Focus ``address`` and put it on top.
 
@@ -1015,6 +1024,10 @@ def focus_and_raise(address: str) -> None:
             continue
         if int(window.get("fullscreen") or 0):
             request(f"dispatch fullscreenstate 0 0,address:{window['address']}")
+            # Leaving AidyC for Chrome/etc: do not let followups / title hints
+            # immediately put AidyC back into fullscreen over the new focus.
+            if is_aidyc_window(window):
+                _cancel_aidyc_followup(peer)
     request(f"dispatch focuswindow address:{address}")
     request("dispatch bringactivetotop")
     request(f"dispatch alterzorder top,address:{address}")
@@ -1043,6 +1056,15 @@ def cmd_focus(address: str | None = None) -> None:
     workspace_cmds = goto_workspace(target)
     if workspace_cmds:
         dispatch(*workspace_cmds)
+    # Returning to AidyC from the taskbar restores fullscreen chrome; leaving
+    # AidyC for another app must not keep re-applying it (see on_aidyc_hint).
+    if (
+        is_aidyc_window(window)
+        and not is_aidyc_login_window(window)
+        and not is_true_fullscreen(window)
+    ):
+        present_aidyc_window(window, steal_focus=True)
+        return
     focus_and_raise(window["address"])
 
 
@@ -1264,7 +1286,7 @@ def is_aidyc_window(window: dict[str, Any]) -> bool:
     app_class = str(window.get("class") or "").casefold().strip()
     initial = str(window.get("initialClass") or "").casefold().strip()
     for candidate in (app_class, initial):
-        if candidate.startswith(("aidychat", "aidycai", "aidyship", "aidyshare", "aidycalc")):
+        if candidate.startswith(("aidychat", "aidycai", "aidyship", "aidyshare", "aidycalc", "aidypaint")):
             return False
         if _AIDYC_BROWSER_CLASS.match(candidate):
             return False
@@ -1299,8 +1321,33 @@ def is_aidyc_login_window(window: dict[str, Any]) -> bool:
     return width > 0 and height > 0 and (width < 1100 or height < 750)
 
 
-def ensure_true_fullscreen(window: dict[str, Any]) -> None:
-    """Put a window into compositor fullscreen that covers the Jugoo bar."""
+def _other_client_is_focused(window: dict[str, Any], active: dict[str, Any] | None = None) -> bool:
+    """True when a different managed client currently holds focus (e.g. Chrome)."""
+    if active is None:
+        active = query("activewindow")
+    if not isinstance(active, dict):
+        return False
+    active_address = normalize_address(active.get("address"))
+    own = normalize_address(window.get("address"))
+    if not active_address or not own or active_address == own:
+        return False
+    active_window = find_window(active_address)
+    if active_window is None or is_minimized(active_window):
+        return False
+    if not is_managed(active_window):
+        return False
+    if active_window.get("class") == SHELL_CLASS:
+        return False
+    return True
+
+
+def ensure_true_fullscreen(window: dict[str, Any], *, restore_focus: str | None = None) -> None:
+    """Put a window into compositor fullscreen that covers the Jugoo bar.
+
+    Hyprland applies ``fullscreenstate`` to the focused client, so we may need a
+    brief focus swap. Pass ``restore_focus`` to return keyboard focus afterward
+    instead of leaving AidyC active over Chrome / other apps.
+    """
     if window is None or is_minimized(window):
         return
     if is_true_fullscreen(window):
@@ -1310,14 +1357,30 @@ def ensure_true_fullscreen(window: dict[str, Any]) -> None:
     # focused (same pitfall as focus_and_raise). Mode 3 3 hides Jugoo TOP.
     request(f"dispatch focuswindow address:{address}")
     request("dispatch fullscreenstate 3 3")
+    if restore_focus and restore_focus != address:
+        request(f"dispatch focuswindow address:{restore_focus}")
 
 
-def present_aidyc_window(window: dict[str, Any]) -> None:
-    """Fullscreen that hides Jugoo, then keep AidyC focused on top."""
+def present_aidyc_window(window: dict[str, Any], *, steal_focus: bool = True) -> None:
+    """Fullscreen that hides Jugoo; raise/focus only when ``steal_focus`` is set.
+
+    Post-login presentation may focus AidyC once. Later title/fullscreen followups
+    must NOT yank focus back from Chrome or other ecosystem apps — that felt like
+    windows "sticking" to AidyC until it was closed.
+    """
     if window is None or is_minimized(window) or is_aidyc_login_window(window):
         return
     address = normalize_address(window["address"])
-    ensure_true_fullscreen(window)
+    restore: str | None = None
+    if not steal_focus:
+        if is_true_fullscreen(window):
+            return
+        active = query("activewindow")
+        if _other_client_is_focused(window, active if isinstance(active, dict) else None):
+            restore = normalize_address((active or {}).get("address"))
+    ensure_true_fullscreen(window, restore_focus=restore)
+    if not steal_focus:
+        return
     # Re-query: fullscreen can clear focus / leave another client active.
     focus_and_raise(address)
     # Verify mode stuck; XWayland/Tk sometimes needs a second pass.
@@ -1353,9 +1416,13 @@ def _schedule_aidyc_followup(address: str) -> None:
                     _aidyc_followups.pop(addr, None)
                 return
             if is_aidyc_window(window) and not is_aidyc_login_window(window):
-                if not is_true_fullscreen(window) or not is_effectively_focused(window):
-                    present_aidyc_window(window)
-                # Keep a couple of ticks after success: session chrome can resize once more.
+                # User moved to Chrome/etc: stop chasing. Re-applying fullscreen
+                # would cover the screen again even with focus restored.
+                if _other_client_is_focused(window):
+                    _cancel_aidyc_followup(addr)
+                    return
+                if not is_true_fullscreen(window):
+                    present_aidyc_window(window, steal_focus=True)
             threading.Timer(0.4, _tick).start()
         except (HyprError, KeyError, TypeError, ValueError, IndexError) as error:
             print(f"ventanas: aidyc followup: {error}", file=sys.stderr)
@@ -1378,13 +1445,20 @@ def on_aidyc_hint(address: str | None = None) -> None:
             _schedule_aidyc_followup(window["address"])
             continue
         fs = int(window.get("fullscreen") or 0)
-        if fs in (2, 3) and is_effectively_focused(window):
+        # Already compositor-fullscreen: do not re-present / re-focus. Title
+        # spam from Tk used to steal focus from Chrome every few hundred ms.
+        if fs in (2, 3):
+            continue
+        # Another app is active (Chrome, AidyPaint, …). focus_and_raise may have
+        # just demoted AidyC — do not put fullscreen back over that app.
+        if _other_client_is_focused(window):
+            _cancel_aidyc_followup(window.get("address"))
             continue
         addr = normalize_address(window["address"])
         with _aidyc_followup_lock:
             following = addr in _aidyc_followups
         if fs != 0 or covers_shell_bar(window) or following:
-            present_aidyc_window(window)
+            present_aidyc_window(window, steal_focus=True)
             _schedule_aidyc_followup(window["address"])
 
 
@@ -1558,8 +1632,8 @@ def reveal_covered_windows() -> None:
             fs = int(window.get("fullscreen") or 0)
             if fs in (2, 3):
                 continue
-            if fs == 1 or covers_shell_bar(window):
-                present_aidyc_window(window)
+            if (fs == 1 or covers_shell_bar(window)) and not _other_client_is_focused(window):
+                present_aidyc_window(window, steal_focus=True)
             continue
         # Browsers/CSD: never chase native maximize — that caused infinite
         # fullscreen ↔ fit loops. Only pull windows that truly cover the bar.

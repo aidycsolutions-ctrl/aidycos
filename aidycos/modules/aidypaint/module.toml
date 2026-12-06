@@ -1,0 +1,11 @@
+name = "aidypaint"
+description = "AidyPaint: dibujo raster con pincel, formas y PNG"
+depends_on = ["desktop-runtime"]
+
+[packages]
+apt = [
+  "python3-gi",
+  "gir1.2-gtk-3.0",
+  "python3-cairo",
+  "python3-gi-cairo",
+]

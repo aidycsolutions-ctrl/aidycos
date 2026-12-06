@@ -292,18 +292,18 @@ class AidyCFullscreenTests(unittest.TestCase):
         fit.assert_called_once_with(firefox)
         clamp.assert_not_called()
 
-        thunar = _window("0xth", class_name="thunar", title="Home")
+        foot = _window("0xfoot", class_name="foot", title="term")
         with (
             mock.patch.object(ventanas, "sync_titlebars"),
-            mock.patch.object(ventanas, "find_window", return_value=thunar),
+            mock.patch.object(ventanas, "find_window", return_value=foot),
             mock.patch.object(ventanas, "is_managed", return_value=True),
             mock.patch.object(ventanas, "covers_shell_bar", return_value=False),
             mock.patch.object(ventanas, "fit_to_work_area", side_effect=AssertionError("no auto-max")),
             mock.patch.object(ventanas, "clamp_title_visible") as clamp,
             mock.patch.object(ventanas, "present_aidyc_window", side_effect=AssertionError("no fs")),
         ):
-            ventanas.on_open_window("0xth")
-        clamp.assert_called_once_with(thunar)
+            ventanas.on_open_window("0xfoot")
+        clamp.assert_called_once_with(foot)
 
     def test_login_window_is_not_force_fullscreen(self) -> None:
         login = _window("0xlogin", class_name="Tk", title="AidyC Login")
@@ -329,11 +329,12 @@ class AidyCFullscreenTests(unittest.TestCase):
             mock.patch.object(ventanas, "query", return_value=[aidyc]),
             mock.patch.object(ventanas, "is_managed", return_value=True),
             mock.patch.object(ventanas, "covers_shell_bar", return_value=True),
+            mock.patch.object(ventanas, "_other_client_is_focused", return_value=False),
             mock.patch.object(ventanas, "present_aidyc_window") as present,
             mock.patch.object(ventanas, "fit_to_work_area", side_effect=AssertionError("no snap")),
         ):
             ventanas.reveal_covered_windows()
-        present.assert_called_once_with(aidyc)
+        present.assert_called_once_with(aidyc, steal_focus=True)
 
     def test_reveal_skips_fullscreen_aidyc(self) -> None:
         aidyc = _window("0xaidyc", class_name="aidyc", title="AidyC")
@@ -389,6 +390,62 @@ class AidyCFullscreenTests(unittest.TestCase):
         self.assertIn("dispatch fullscreenstate 3 3", requests)
         self.assertGreaterEqual(focused["n"], 1)
 
+    def test_on_aidyc_hint_skips_already_fullscreen(self) -> None:
+        aidyc = _window("0xaidyc", class_name="aidyc", title="AidyC factura 1")
+        aidyc["fullscreen"] = 3
+        aidyc["at"] = [0, 0]
+        aidyc["size"] = [1920, 1080]
+        with (
+            mock.patch.object(ventanas, "find_window", return_value=aidyc),
+            mock.patch.object(ventanas, "is_managed", return_value=True),
+            mock.patch.object(ventanas, "present_aidyc_window", side_effect=AssertionError("no present")),
+            mock.patch.object(ventanas, "_schedule_aidyc_followup", side_effect=AssertionError("no follow")),
+        ):
+            ventanas.on_aidyc_hint("0xaidyc")
+
+    def test_on_aidyc_hint_skips_when_other_app_focused(self) -> None:
+        aidyc = _window("0xaidyc", class_name="aidyc", title="AidyC")
+        aidyc["fullscreen"] = 0
+        aidyc["at"] = [0, 0]
+        aidyc["size"] = [1920, 1080]
+        with (
+            mock.patch.object(ventanas, "find_window", return_value=aidyc),
+            mock.patch.object(ventanas, "is_managed", return_value=True),
+            mock.patch.object(ventanas, "_other_client_is_focused", return_value=True),
+            mock.patch.object(ventanas, "_cancel_aidyc_followup") as cancel,
+            mock.patch.object(ventanas, "present_aidyc_window", side_effect=AssertionError("no present")),
+            mock.patch.object(ventanas, "_schedule_aidyc_followup", side_effect=AssertionError("no follow")),
+        ):
+            ventanas.on_aidyc_hint("0xaidyc")
+        cancel.assert_called_once()
+
+    def test_present_aidyc_without_steal_restores_other_focus(self) -> None:
+        aidyc = _window("0xaidyc", class_name="aidyc", title="AidyC")
+        aidyc["at"] = [0, 0]
+        aidyc["size"] = [1920, 1080]
+        chrome = _window("0xchrome", class_name="google-chrome", title="Chrome")
+        requests: list[str] = []
+
+        def fake_request(cmd: str) -> str:
+            requests.append(cmd)
+            return "ok"
+
+        with (
+            mock.patch.object(ventanas, "request", side_effect=fake_request),
+            mock.patch.object(ventanas, "is_true_fullscreen", return_value=False),
+            mock.patch.object(ventanas, "query", return_value=chrome),
+            mock.patch.object(
+                ventanas,
+                "find_window",
+                side_effect=lambda addr: chrome if "chrome" in str(addr) else aidyc,
+            ),
+            mock.patch.object(ventanas, "is_managed", return_value=True),
+            mock.patch.object(ventanas, "focus_and_raise", side_effect=AssertionError("no raise")),
+        ):
+            ventanas.present_aidyc_window(aidyc, steal_focus=False)
+        self.assertIn("dispatch fullscreenstate 3 3", requests)
+        self.assertIn("dispatch focuswindow address:0xchrome", requests)
+        self.assertNotIn("dispatch bringactivetotop", requests)
 
 class ZoneRectTests(unittest.TestCase):
     def test_max_has_no_outer_gap(self) -> None:

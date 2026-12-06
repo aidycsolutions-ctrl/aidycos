@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+if [ -d /opt/aidyc/aidypaint ]; then
+  ROOT=/opt/aidyc/aidypaint
+elif [ -d "${HOME}/.local/share/aidypaint" ]; then
+  ROOT="${HOME}/.local/share/aidypaint"
+else
+  echo "AidyPaint no está instalada." >&2
+  exit 1
+fi
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m aidypaint "$@"

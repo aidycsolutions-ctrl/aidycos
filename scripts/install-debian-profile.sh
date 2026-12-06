@@ -1114,6 +1114,54 @@ install_aidycalc() {
   fi
 }
 install_aidycalc
+
+install_aidypaint() {
+  local aidypaint_dir=/opt/aidyc/aidypaint
+  local desktop_dir="${HOME}/.local/share/applications"
+  local desktop_entry="${ROOT}/packaging/aidypaint/aidypaint.desktop"
+  local icon_size
+  if ! dpkg-query -W -f='${db:Status-Status}' python3-gi 2>/dev/null | grep -qx 'installed'; then
+    sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0
+  fi
+  if ! dpkg-query -W -f='${db:Status-Status}' python3-cairo 2>/dev/null | grep -qx 'installed'; then
+    sudo apt-get install -y --no-install-recommends python3-cairo python3-gi-cairo
+  fi
+  sudo install -d -m 0755 "${aidypaint_dir}/aidypaint" /usr/local/bin /usr/share/applications
+  sudo install -m 0644 "${ROOT}/packaging/aidypaint/aidypaint/"*.py "${aidypaint_dir}/aidypaint/"
+  sudo install -m 0644 "${ROOT}/packaging/aidypaint/README.md" "${aidypaint_dir}/README.md"
+  if [[ -f "${ROOT}/packaging/aidypaint/aidypaint.png" ]]; then
+    sudo install -D -m 0644 "${ROOT}/packaging/aidypaint/aidypaint.png" "${aidypaint_dir}/aidypaint.png"
+    sudo install -D -m 0644 "${ROOT}/packaging/aidypaint/aidypaint.png" /usr/share/pixmaps/aidypaint.png
+  fi
+  sudo install -m 0755 "${ROOT}/packaging/aidypaint/aidypaint-wrapper" /usr/local/bin/aidypaint
+  sudo install -m 0644 "${desktop_entry}" /usr/share/applications/aidypaint.desktop
+  for icon_size in 16 24 32 48 64 128 256 512; do
+    if [[ -f "${ROOT}/packaging/aidypaint/icons/aidypaint-${icon_size}.png" ]]; then
+      sudo install -D -m 0644 \
+        "${ROOT}/packaging/aidypaint/icons/aidypaint-${icon_size}.png" \
+        "/usr/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidypaint.png"
+    fi
+  done
+  install -d "${desktop_dir}" "${HOME}/.local/share/icons/hicolor"
+  install -m 0644 "${desktop_entry}" "${desktop_dir}/aidypaint.desktop"
+  for icon_size in 16 24 32 48 64 128 256 512; do
+    if [[ -f "${ROOT}/packaging/aidypaint/icons/aidypaint-${icon_size}.png" ]]; then
+      install -D -m 0644 \
+        "${ROOT}/packaging/aidypaint/icons/aidypaint-${icon_size}.png" \
+        "${HOME}/.local/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidypaint.png"
+    fi
+  done
+  refresh_icon_cache sudo /usr/share/icons/hicolor
+  refresh_icon_cache user "${HOME}/.local/share/icons/hicolor"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+    update-desktop-database "${desktop_dir}" >/dev/null 2>&1 || true
+  fi
+  if [[ "${PROFILE_REFRESH}" != 1 ]]; then
+    echo "AidyPaint instalada. Ábrela desde el menú o con: aidypaint ui"
+  fi
+}
+install_aidypaint
 install_aidycexplorer
 python3 "${ROOT}/scripts/seed-desktop-defaults.py" || true
 

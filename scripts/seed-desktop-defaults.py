@@ -88,6 +88,7 @@ def default_icons(home: Path) -> list[dict[str, object]]:
         ("AidyCExplorer", "application", "aidycexplorer", "aidycexplorer"),
         ("Terminal", "application", "foot", "utilities-terminal"),
         ("Calculadora", "application", "aidycalc", "aidycalc"),
+        ("AidyPaint", "application", "aidypaint", "aidypaint"),
         ("Instalar paquetes", "application", "aidycos-paquetes", "system-software-install"),
         ("OnlyOffice", "application", "aidycos-onlyoffice", "x-office-document"),
     ]
