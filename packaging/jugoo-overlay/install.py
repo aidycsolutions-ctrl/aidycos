@@ -2713,6 +2713,65 @@ def install_new_instance_on_other_desktops(root: Path) -> None:
     )
 
 
+_WINDOW_MATCH_SUBSTRING = (
+    "    for identity in identities:\n"
+    "        if len(identity) < 4:\n"
+    "            continue\n"
+    "        if identity in class_key or class_key in identity:\n"
+    "            return True\n"
+    "    return False\n"
+)
+_WINDOW_MATCH_BOUNDARY = (
+    "    for identity in identities:\n"
+    "        if len(identity) < 4:\n"
+    "            continue\n"
+    "        if _identity_overlaps(class_key, identity):\n"
+    "            return True\n"
+    "    return False\n"
+    "\n"
+    "\n"
+    "def _contains_as_word(longer: str, shorter: str) -> bool:\n"
+    "    \"\"\"``shorter`` inside ``longer`` with no letter/digit glued to either side.\n"
+    "\n"
+    "    AidyCOS: ``aidyc`` must not claim ``aidycexplorer`` / ``aidychat`` /\n"
+    "    ``aidycai`` / ``aidycalc`` (the AidyC dock icon lit up for any of them),\n"
+    "    while ``org.kde.dolphin`` ↔ ``dolphin`` and ``firefox-esr`` ↔ ``firefox``\n"
+    "    still match.\n"
+    "    \"\"\"\n"
+    "    start = longer.find(shorter)\n"
+    "    while start != -1:\n"
+    "        end = start + len(shorter)\n"
+    "        before_ok = start == 0 or not longer[start - 1].isalnum()\n"
+    "        after_ok = end == len(longer) or not longer[end].isalnum()\n"
+    "        if before_ok and after_ok:\n"
+    "            return True\n"
+    "        start = longer.find(shorter, start + 1)\n"
+    "    return False\n"
+    "\n"
+    "\n"
+    "def _identity_overlaps(class_key: str, identity: str) -> bool:\n"
+    "    return _contains_as_word(class_key, identity) or _contains_as_word(identity, class_key)\n"
+)
+
+
+def install_strict_window_matching(root: Path) -> None:
+    """Dock/launcher: match a window to an app only on whole-word WM class hits.
+
+    Upstream compares with a bare substring, so the pinned AidyC button
+    (``StartupWMClass=aidyc``) showed AidyCExplorer, AidyChat, AIDYCAI and the
+    Calculadora as *its* open window — and a click focused those instead.
+    """
+    models = root / "shell/models.py"
+    if not models.is_file():
+        return
+    try_replace_once(
+        models,
+        _WINDOW_MATCH_SUBSTRING,
+        _WINDOW_MATCH_BOUNDARY,
+        "emparejar ventanas del dock sin colisiones de prefijo (aidyc/aidycexplorer)",
+    )
+
+
 def retire_bare_strawberry_fkeys(root: Path) -> None:
     """Drop bare F1/F2/F3 Strawberry volume binds so AidyC/web can use them."""
     binds = root / "shell/servicios/atajos/shell_binds.py"
@@ -2934,6 +2993,7 @@ def main() -> None:
     retire_bare_strawberry_fkeys(root)
     install_quiet_relaunch(root)
     install_new_instance_on_other_desktops(root)
+    install_strict_window_matching(root)
     install_desktop_icons(root)
     install_applications_menu(root)
     install_aidyc_autostart(root)
