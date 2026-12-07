@@ -1,14 +1,16 @@
 # AidyPaint
 
-Editor de dibujo de AidyCOS al estilo Paint clásico.
+Editor de dibujo de AidyCOS con capas (estilo edición Photoshop ligera).
 
-- Herramientas con iconos: selección, lápiz, pincel, borrador, relleno y gotero.
+- Capas: crear, duplicar, ocultar, opacidad, reordenar y fusionar.
+- Transformar selección/capa: escalar y rotar (menú Editar).
+- Brillo / contraste sobre la selección o la capa activa.
+- Cuadrícula guía (Opciones o menú Ver).
+- Herramientas: selección, lápiz, pincel (con opacidad), borrador, relleno, gotero y texto.
 - Formas: línea, rectángulo, redondeado, elipse, triángulo, rombo y flecha.
-- Color 1 / Color 2 (clic izquierdo / derecho en la paleta).
-- Paleta inferior estilo Paint y selector «Editar colores…».
-- Tamaño de lienzo configurable (menú Imagen o panel Opciones).
-- Cortar, copiar, pegar y eliminar la selección.
-- Abrir / guardar PNG (también JPEG/BMP).
+- Zoom: botones +/−, menú Ver, `Ctrl` + rueda, `Ctrl++` / `Ctrl+-` / `Ctrl+0`.
+- Color 1 / Color 2, paleta inferior y «Editar colores…».
+- Abrir / guardar PNG compuesto (también JPEG/BMP).
 
 ```bash
 aidypaint

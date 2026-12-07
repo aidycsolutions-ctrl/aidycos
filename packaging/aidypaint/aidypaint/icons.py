@@ -86,6 +86,16 @@ def draw_tool_icon(ctx: cairo.Context, tool: Tool, size: float = 28.0) -> None:
         ctx.fill_preserve()
         ink(1.2)
         ctx.stroke()
+    elif tool == Tool.TEXT:
+        ink(1.5)
+        ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.set_font_size(box * 0.72)
+        ctx.move_to(ox + 5, oy + box * 0.78)
+        ctx.show_text("A")
+        ctx.set_line_width(1.4)
+        ctx.move_to(ox + 4, oy + box - 2)
+        ctx.line_to(ox + box - 4, oy + box - 2)
+        ctx.stroke()
     elif tool == Tool.LINE:
         ink(2.0)
         ctx.move_to(ox + 3, oy + box - 4)
