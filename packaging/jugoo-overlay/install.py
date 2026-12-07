@@ -2431,16 +2431,33 @@ def aidyc_helper_supports_update(path: Path) -> bool:
     return "def update_aidyc(" in text and 'if __name__ == "__main__":' in text
 
 
+def aidyc_helper_revision(path: Path) -> int:
+    """``AIDYCOS_HELPER_REVISION`` of a helper; 1 for an updater written before it."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    match = re.search(r"^AIDYCOS_HELPER_REVISION\s*=\s*(\d+)\s*$", text, re.MULTILINE)
+    if match:
+        return int(match.group(1))
+    return 1 if aidyc_helper_supports_update(path) else 0
+
+
 def install_aidyc_helper(root: Path, source: Path) -> bool:
     """Put the AidyC helper in Jugoo. Return True when the file was written.
 
     /usr/local/bin/aidyc-update runs this file with --update. Jugoo ships an
     older copy with no update entry point: Python loads it, does nothing and
     exits 0, so "Actualizar AidyC" looked dead. Replace any copy that cannot
-    update; keep one that already can, in case Jugoo has a newer helper.
+    update or carries a lower AIDYCOS_HELPER_REVISION; keep one at the same
+    revision or newer.
     """
     installed = root / "shell/servicios/aplicaciones/aidyc_install.py"
-    if installed.exists() and aidyc_helper_supports_update(installed):
+    if (
+        installed.exists()
+        and aidyc_helper_supports_update(installed)
+        and aidyc_helper_revision(installed) >= aidyc_helper_revision(source)
+    ):
         return False
     installed.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, installed)

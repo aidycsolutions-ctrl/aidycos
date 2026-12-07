@@ -24,6 +24,11 @@ def begin_aidyc_install() -> None:
     pass
 '''
 
+UPDATING_HELPER = JUGOO_STALE_HELPER + (
+    "\n\ndef update_aidyc() -> int:\n    return 0\n\n\n"
+    'if __name__ == "__main__":\n    raise SystemExit(update_aidyc())\n'
+)
+
 
 def load_overlay():
     spec = importlib.util.spec_from_file_location(
@@ -75,19 +80,31 @@ class AidycUpdateHelperTests(unittest.TestCase):
             self.assertTrue(overlay.install_aidyc_helper(root, HELPER))
             self.assertTrue(overlay.aidyc_helper_supports_update(root / RELATIVE))
 
-    def test_overlay_keeps_jugoo_helper_that_already_updates(self) -> None:
+    def test_overlay_keeps_helper_with_same_or_newer_revision(self) -> None:
+        overlay = load_overlay()
+        ours = overlay.aidyc_helper_revision(HELPER)
+        self.assertGreaterEqual(ours, 2)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            installed = root / RELATIVE
+            installed.parent.mkdir(parents=True)
+            newer = f"AIDYCOS_HELPER_REVISION = {ours + 1}\n" + UPDATING_HELPER
+            installed.write_text(newer, encoding="utf-8")
+            self.assertFalse(overlay.install_aidyc_helper(root, HELPER))
+            self.assertEqual(newer, installed.read_text(encoding="utf-8"))
+
+    def test_overlay_replaces_older_updating_helper(self) -> None:
+        # The first updater had no revision: it downloaded the whole .deb to
+        # compare versions and notified every 10%. It must not stay installed.
         overlay = load_overlay()
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             installed = root / RELATIVE
             installed.parent.mkdir(parents=True)
-            newer = JUGOO_STALE_HELPER + (
-                "\n\ndef update_aidyc() -> int:\n    return 0\n\n\n"
-                'if __name__ == "__main__":\n    raise SystemExit(update_aidyc())\n'
-            )
-            installed.write_text(newer, encoding="utf-8")
-            self.assertFalse(overlay.install_aidyc_helper(root, HELPER))
-            self.assertEqual(newer, installed.read_text(encoding="utf-8"))
+            installed.write_text(UPDATING_HELPER, encoding="utf-8")
+            self.assertEqual(overlay.aidyc_helper_revision(installed), 1)
+            self.assertTrue(overlay.install_aidyc_helper(root, HELPER))
+            self.assertEqual(HELPER.read_bytes(), installed.read_bytes())
 
 
 if __name__ == "__main__":

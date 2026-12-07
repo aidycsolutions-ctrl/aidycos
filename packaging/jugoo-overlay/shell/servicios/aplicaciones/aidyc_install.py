@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+# install.py replaces an installed helper whose revision is lower than this one.
+AIDYCOS_HELPER_REVISION = 2
 
 PUBLIC_REPO = "aidycsolutions-ctrl/Aidyc-Updates"
 PRIVATE_REPO = "aidycsolutions-ctrl/Aidyc"
@@ -32,6 +38,14 @@ _TERMINALS = (
 )
 _lock = threading.Lock()
 _busy = False
+
+# A single GitHub connection can stall for minutes; several ranges in parallel
+# keep the total moving and a stalled one resumes instead of starting over.
+_SEGMENTS = 4
+_SEGMENT_MIN_BYTES = 16 * 1024 * 1024
+_READ_TIMEOUT_SEC = 20
+_RETRIES = 6
+_CHUNK = 256 * 1024
 
 
 def aidyc_is_installed() -> bool:
@@ -96,17 +110,9 @@ def _install_worker() -> None:
     try:
         note.update("AidyC", "Buscando el paquete…")
         package = _find_package()
-        destination = _cache_dir() / package.name
-        note.update("AidyC", "Descargando AidyC…")
-        if package.url:
-            _download(package.url, destination, note)
-        else:
-            _gh_download(package, destination)
-            note.update("AidyC", "Descarga terminada. Preparando la instalación…")
-        if package.sha256:
-            actual = _sha256(destination)
-            if actual != package.sha256:
-                raise RuntimeError("el SHA-256 del paquete no coincide")
+        if not _progress_window_available():
+            note.update("AidyC", f"Descargando AidyC{_size_text(package.size)}…")
+        destination = _fetch_package(package)
         ready = _relax_policykit(destination)
         _install_deb(ready, note)
     except Exception as error:
@@ -129,24 +135,30 @@ def update_aidyc() -> int:
 
         note.update("AidyC", "Buscando actualizaciones…")
         package = _find_package()
-        destination = _cache_dir() / package.name
-        if package.url:
-            _download(package.url, destination, note)
-        else:
-            _gh_download(package, destination)
-        if package.sha256 and _sha256(destination) != package.sha256:
-            raise RuntimeError("el SHA-256 del paquete no coincide")
 
-        candidate = _deb_version(destination)
-        if not candidate:
-            raise RuntimeError("no se pudo leer la versión del paquete descargado")
-        if not _version_is_newer(candidate, installed):
+        # The file name carries the version: decide before pulling ~100 MB.
+        candidate = package.version
+        if candidate and not _version_is_newer(candidate, installed):
             note.update("AidyC", f"AidyC ya está actualizada ({installed}).")
             return 0
 
-        message = f"Hay una actualización de AidyC disponible.\n\nInstalada: {installed}\nNueva: {candidate}\n\n¿Quieres instalarla ahora?"
-        if not _confirm_update(message):
-            note.update("AidyC", f"Actualización pospuesta. AidyC {candidate} está disponible.")
+        if candidate:
+            if not _confirm_update(_update_question(installed, candidate, package.size)):
+                note.update("AidyC", f"Actualización pospuesta. AidyC {candidate} está disponible.")
+                return 0
+            if not _progress_window_available():
+                note.update("AidyC", f"Descargando AidyC {candidate}{_size_text(package.size)}…")
+
+        destination = _fetch_package(package)
+
+        actual = _deb_version(destination)
+        if not actual:
+            raise RuntimeError("no se pudo leer la versión del paquete descargado")
+        if not _version_is_newer(actual, installed):
+            note.update("AidyC", f"AidyC ya está actualizada ({installed}).")
+            return 0
+        if not candidate and not _confirm_update(_update_question(installed, actual, package.size)):
+            note.update("AidyC", f"Actualización pospuesta. AidyC {actual} está disponible.")
             return 0
 
         _install_deb(_relax_policykit(destination), note)
@@ -209,13 +221,41 @@ def _confirm_update(message: str) -> bool:
     return False
 
 
+def _update_question(installed: str, candidate: str, size: int) -> str:
+    return (
+        "Hay una actualización de AidyC disponible.\n\n"
+        f"Instalada: {installed}\nNueva: {candidate}{_size_text(size)}\n\n"
+        "¿Quieres descargarla e instalarla ahora?"
+    )
+
+
+def _size_text(size: int) -> str:
+    return f" ({size / 1_000_000:.0f} MB)" if size > 0 else ""
+
+
+def version_from_name(name: str) -> str:
+    """``aidyc_37.2_amd64.deb`` → ``37.2``; empty when the name has another shape."""
+    match = re.fullmatch(r"aidyc_(.+)_amd64\.deb", name)
+    return match.group(1) if match else ""
+
+
 class _Package:
-    def __init__(self, name: str, url: str, sha256: str, repo: str, tag: str) -> None:
+    def __init__(
+        self,
+        name: str,
+        url: str,
+        sha256: str,
+        repo: str,
+        tag: str,
+        size: int = 0,
+    ) -> None:
         self.name = name
         self.url = url
         self.sha256 = sha256
         self.repo = repo
         self.tag = tag
+        self.size = size
+        self.version = version_from_name(name)
 
 
 def _find_package() -> _Package:
@@ -263,12 +303,15 @@ def _package_from_gh(repo: str) -> _Package | None:
 def _package_from_release(repo: str, payload: dict, *, require_url: bool) -> _Package | None:
     assets = payload.get("assets") or []
     by_name: dict[str, str] = {}
+    sizes: dict[str, int] = {}
     for asset in assets:
         if not isinstance(asset, dict):
             continue
         name = asset.get("name")
         if isinstance(name, str):
             by_name[name] = str(asset.get("browser_download_url") or asset.get("url") or "")
+            size = asset.get("size")
+            sizes[name] = size if isinstance(size, int) and size > 0 else 0
     names = sorted(name for name in by_name if name.startswith("aidyc_") and name.endswith("_amd64.deb"))
     if not names:
         return None
@@ -281,7 +324,7 @@ def _package_from_release(repo: str, payload: dict, *, require_url: bool) -> _Pa
     if sidecar:
         digest = _read_sha_url(sidecar)
     tag = str(payload.get("tag_name") or payload.get("tagName") or "")
-    return _Package(name, url, digest, repo, tag)
+    return _Package(name, url, digest, repo, tag, sizes.get(name, 0))
 
 
 def _read_sha_url(url: str) -> str:
@@ -294,26 +337,274 @@ def _read_sha_url(url: str) -> str:
     return text.split()[0].strip() if text.split() else ""
 
 
-def _download(url: str, destination: Path, note: _ProgressNote) -> None:
+def _fetch_package(package: _Package) -> Path:
+    """Return the verified .deb in the cache, downloading it only when missing."""
+    cache = _cache_dir()
+    destination = cache / package.name
+    if not cached_package_ok(destination, package.sha256, package.size):
+        if package.url:
+            progress = _DownloadProgress(f"Descargando AidyC {package.version}".rstrip())
+            try:
+                download(package.url, destination, package.size, progress)
+            finally:
+                progress.close()
+        else:
+            _gh_download(package, destination)
+        if package.sha256 and _sha256(destination) != package.sha256:
+            destination.unlink(missing_ok=True)
+            raise RuntimeError("el SHA-256 del paquete no coincide")
+    prune_cache(cache, keep=destination)
+    return destination
+
+
+def cached_package_ok(path: Path, sha256: str, size: int) -> bool:
+    if not path.is_file():
+        return False
+    if sha256:
+        return _sha256(path) == sha256
+    return size > 0 and path.stat().st_size == size
+
+
+def prune_cache(cache: Path, *, keep: Path) -> None:
+    """Drop older AidyC packages: each one is ~100 MB."""
+    for path in cache.iterdir():
+        if path.name.startswith("aidyc_") and not path.name.startswith(keep.stem) and path.is_file():
+            path.unlink(missing_ok=True)
+
+
+class _NoRanges(Exception):
+    """The server answered a Range request with the whole file."""
+
+
+class _Counter:
+    def __init__(self, value: int = 0) -> None:
+        self._lock = threading.Lock()
+        self.value = value
+
+    def add(self, amount: int) -> None:
+        with self._lock:
+            self.value += amount
+
+
+def download(url: str, destination: Path, size: int, progress, *, segments: int = _SEGMENTS) -> None:
+    """Download ``url`` to ``destination``; parts survive a failure so a retry resumes."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_suffix(destination.suffix + ".partial")
+    partial = destination.with_name(destination.name + ".partial")
+    count = max(1, segments) if size >= _SEGMENT_MIN_BYTES else 1
+    if size <= 0:
+        _download_whole(url, partial, progress)
+    else:
+        try:
+            _download_ranges(url, destination, partial, size, count, progress)
+        except _NoRanges:
+            _download_whole(url, partial, progress)
+    partial.replace(destination)
+
+
+def _download_ranges(url: str, destination: Path, partial: Path, size: int, count: int, progress) -> None:
+    bounds = [(i * size // count, (i + 1) * size // count - 1) for i in range(count)]
+    parts = [destination.with_name(f"{destination.name}.part{i}") for i in range(count)]
+    for part, (start, end) in zip(parts, bounds):
+        if _size_of(part) > end - start + 1:
+            part.unlink()
+    counter = _Counter(sum(_size_of(part) for part in parts))
+    stop = threading.Event()
+    errors: list[BaseException] = []
+
+    def run(part: Path, start: int, end: int) -> None:
+        try:
+            _fetch_range(url, part, start, end, counter, stop)
+        except BaseException as error:  # noqa: BLE001 - reported by the caller
+            errors.append(error)
+            stop.set()
+
+    threads = [
+        threading.Thread(target=run, args=(part, start, end), name=f"aidyc-download-{index}", daemon=True)
+        for index, (part, (start, end)) in enumerate(zip(parts, bounds))
+    ]
+    for thread in threads:
+        thread.start()
+    cancelled = False
+    while any(thread.is_alive() for thread in threads):
+        stop.wait(0.5)
+        progress.update(counter.value, size)
+        if progress.cancelled and not cancelled:
+            cancelled = True
+            stop.set()
+    for thread in threads:
+        thread.join()
+
+    if any(isinstance(error, _NoRanges) for error in errors):
+        for part in parts:
+            part.unlink(missing_ok=True)
+        raise _NoRanges()
+    if cancelled:
+        raise RuntimeError("descarga cancelada")
+    if errors:
+        raise RuntimeError(str(errors[0]))
+    with partial.open("wb") as output:
+        for part in parts:
+            with part.open("rb") as source:
+                shutil.copyfileobj(source, output, 1024 * 1024)
+    if _size_of(partial) != size:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError("el paquete descargado está incompleto")
+    for part in parts:
+        part.unlink(missing_ok=True)
+
+
+def _fetch_range(url: str, part: Path, start: int, end: int, counter: _Counter, stop: threading.Event) -> None:
+    """Fill ``part`` with bytes start..end. A stalled connection times out and resumes."""
+    want = end - start + 1
+    failures = 0
+    last_error: BaseException | None = None
+    while not stop.is_set():
+        have = _size_of(part)
+        if have >= want:
+            return
+        before = have
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "jugoo", "Range": f"bytes={start + have}-{end}"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=_READ_TIMEOUT_SEC) as response:
+                if response.status != 206:
+                    raise _NoRanges()
+                with part.open("ab") as output:
+                    while have < want and not stop.is_set():
+                        chunk = response.read(min(_CHUNK, want - have))
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        have += len(chunk)
+                        counter.add(len(chunk))
+        except (OSError, http.client.HTTPException) as error:
+            last_error = error
+        if have >= want:
+            return
+        # Only consecutive attempts that brought nothing count as failures.
+        failures = 0 if have > before else failures + 1
+        if failures >= _RETRIES:
+            detail = last_error or "la conexión se cerró"
+            raise RuntimeError(f"la descarga se cortó: {detail}")
+        stop.wait(min(2 ** failures, 10))
+
+
+def _download_whole(url: str, partial: Path, progress) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "jugoo"})
-    with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as output:
+    with urllib.request.urlopen(request, timeout=_READ_TIMEOUT_SEC) as response, partial.open("wb") as output:
         total = int(response.headers.get("Content-Length") or 0)
         got = 0
-        mark = -1
+        shown = 0.0
         while True:
-            chunk = response.read(256 * 1024)
+            chunk = response.read(_CHUNK)
             if not chunk:
                 break
             output.write(chunk)
             got += len(chunk)
-            if total:
-                percent = min(100, got * 100 // total)
-                if percent // 10 != mark:
-                    mark = percent // 10
-                    note.update("AidyC", f"Descargando AidyC… {percent}%")
-    partial.replace(destination)
+            now = time.monotonic()
+            if now - shown >= 0.5:
+                shown = now
+                progress.update(got, total)
+                if progress.cancelled:
+                    raise RuntimeError("descarga cancelada")
+
+
+def _size_of(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+class _DownloadProgress:
+    """Download progress in one zenity window (or the terminal), never one notification per step.
+
+    Jugoo's notifier plays its sound for every Notify call, replacements
+    included, so a notification every 10% rang ten times.
+    """
+
+    def __init__(self, title: str) -> None:
+        self._title = title
+        self._started = time.monotonic()
+        self._base: int | None = None
+        self._closing = False
+        self._tty = sys.stderr.isatty()
+        self._window: subprocess.Popen | None = None
+        self.cancelled = False
+        if _progress_window_available():
+            try:
+                self._window = subprocess.Popen(
+                    [
+                        "zenity", "--progress",
+                        "--title=Actualizar AidyC",
+                        f"--text={title}…",
+                        "--percentage=0",
+                        "--auto-close",
+                        "--width=440",
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+            except OSError:
+                self._window = None
+
+    def update(self, got: int, total: int) -> None:
+        if self._base is None:
+            # Bytes kept from an interrupted download do not count for the speed.
+            self._base = got
+            self._started = time.monotonic()
+        line = progress_line(self._title, got, total, time.monotonic() - self._started, got - self._base)
+        if self._tty:
+            print(f"\r{line}   ", end="", file=sys.stderr, flush=True)
+        if self._window is None:
+            return
+        if self._window.poll() is not None:
+            self.cancelled = True
+            return
+        # Never send 100 here: --auto-close would shut the window mid-download.
+        percent = min(99, got * 100 // total) if total else 0
+        self._write(f"{percent}\n# {line}\n")
+
+    def close(self) -> None:
+        self._closing = True
+        if self._tty:
+            print(file=sys.stderr, flush=True)
+        if self._window is None:
+            return
+        self._write("100\n")
+        try:
+            if self._window.stdin:
+                self._window.stdin.close()
+            self._window.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            self._window.kill()
+
+    def _write(self, text: str) -> None:
+        try:
+            if self._window and self._window.stdin:
+                self._window.stdin.write(text)
+                self._window.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            if not self._closing:
+                self.cancelled = True
+
+
+def _progress_window_available() -> bool:
+    return bool(shutil.which("zenity") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")))
+
+
+def progress_line(title: str, got: int, total: int, elapsed: float, fresh: int | None = None) -> str:
+    fresh = got if fresh is None else fresh
+    speed = fresh / elapsed / 1_000_000 if elapsed > 0 else 0.0
+    done = f"{got / 1_000_000:.0f}"
+    if total:
+        percent = min(100, got * 100 // total)
+        return f"{title}… {percent} % ({done} de {total / 1_000_000:.0f} MB, {speed:.1f} MB/s)"
+    return f"{title}… {done} MB ({speed:.1f} MB/s)"
 
 
 def _gh_download(package: _Package, destination: Path) -> None:
