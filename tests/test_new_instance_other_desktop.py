@@ -60,8 +60,31 @@ class NewInstanceOtherDesktopTests(unittest.TestCase):
             text = models.read_text(encoding="utf-8")
             self.assertIn("_ONLYOFFICE_KEYS", text)
             self.assertIn("--new:word", text)
+            self.assertIn("if action and action != command:", text)
             overlay.install_new_instance_on_other_desktops(root)
             self.assertEqual(text, models.read_text(encoding="utf-8"))
+
+            # Chrome: "new-window" action == bare Exec → must add --new-window.
+            namespace: dict[str, object] = {"Path": Path, "DesktopApplication": object}
+            exec(text, namespace)
+            new_instance_command = namespace["new_instance_command"]
+
+            class _App:
+                terminal = False
+                desktop_path = "/usr/share/applications/google-chrome.desktop"
+                id = "google-chrome"
+                wm_class = "google-chrome"
+                exec_cmd = "/usr/bin/google-chrome-stable"
+                new_instance_exec = "/usr/bin/google-chrome-stable"
+
+            self.assertEqual(
+                new_instance_command(_App()),
+                "/usr/bin/google-chrome-stable --new-window",
+            )
+            _App.exec_cmd = "firefox"
+            _App.new_instance_exec = "firefox --private-window"
+            _App.id = _App.wm_class = "firefox"
+            self.assertEqual(new_instance_command(_App()), "firefox --private-window")
 
 
 if __name__ == "__main__":

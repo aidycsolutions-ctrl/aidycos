@@ -542,6 +542,421 @@ def install_overlay_file(source: Path, destination: Path) -> None:
     shutil.copy2(source, destination)
 
 
+ASSISTANT_CHAT_CSS_MARKER = "/* AidyCOS: Jugoo assistant card as chat bubbles"
+DESKTOP_LAYER_LAST_MARKER = "/* AidyCOS: force transparent desktop layer over wallpaper"
+
+ASSISTANT_CHAT_CSS = f"""
+{ASSISTANT_CHAT_CSS_MARKER} (messaging-app look, theme colors only). */
+.assistant-card,
+.assistant-card-content,
+box.assistant-card-content,
+box.assistant-card.assistant-chat {{
+    padding: 0;
+    min-width: 360px;
+    border-radius: 18px;
+}}
+
+box.assistant-card-header,
+box.assistant-chat-header {{
+    min-height: 0;
+    padding: 10px 14px 10px 12px;
+    background-color: alpha(@shell_surface_bg_panel, 0.88);
+    border-bottom: 1px solid alpha(@shell_border_strong, 0.45);
+    border-radius: 18px 18px 0 0;
+}}
+
+box.assistant-card-avatar {{
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 999px;
+    background-color: alpha(@shell_accent, 0.20);
+    border: 1px solid alpha(@shell_accent, 0.45);
+}}
+
+image.assistant-card-icon {{
+    min-width: 24px;
+    min-height: 24px;
+}}
+
+label.assistant-card-title {{
+    color: @shell_text_primary;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0;
+}}
+
+label.assistant-card-subtitle {{
+    color: @shell_text_secondary;
+    font-size: 12px;
+    font-weight: 400;
+    opacity: 1;
+}}
+
+box.assistant-card-presence {{
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+    background-color: @shell_success;
+}}
+
+label.assistant-card-close {{
+    color: @shell_text_secondary;
+    font-size: 12px;
+    padding: 2px 4px;
+    opacity: 0.75;
+}}
+
+eventbox#shell-assistant-card:hover label.assistant-card-close {{
+    color: @shell_text_primary;
+    opacity: 1;
+}}
+
+scrolledwindow.assistant-chat-scroll,
+scrolledwindow.assistant-chat-scroll > viewport,
+viewport.assistant-chat-viewport {{
+    background-color: transparent;
+    border: 0;
+    box-shadow: none;
+}}
+
+box.assistant-chat-thread {{
+    padding: 12px 12px 14px 12px;
+}}
+
+box.assistant-bubble {{
+    padding: 7px 10px 5px 10px;
+    box-shadow: 0 1px 2px alpha(@shell_shadow, 0.65);
+}}
+
+box.assistant-bubble-in {{
+    margin-right: 36px;
+    background-color: @shell_hover_bg;
+    border: 1px solid alpha(@shell_border_strong, 0.35);
+    border-radius: 4px 14px 14px 14px;
+}}
+
+box.assistant-bubble-out {{
+    margin-left: 56px;
+    background-color: mix(@shell_accent, @shell_hover_bg, 0.62);
+    border: 1px solid alpha(@shell_accent, 0.55);
+    border-radius: 14px 4px 14px 14px;
+}}
+
+label.assistant-bubble-text {{
+    color: @shell_text_primary;
+    font-size: 14px;
+    font-weight: 400;
+}}
+
+box.assistant-bubble-footer {{
+    margin-top: 1px;
+}}
+
+label.assistant-bubble-time,
+label.assistant-bubble-origin {{
+    color: @shell_text_secondary;
+    font-size: 11px;
+}}
+
+label.assistant-bubble-origin {{
+    opacity: 0.85;
+}}
+
+box.assistant-bubble-out label.assistant-bubble-time {{
+    color: alpha(@shell_text_primary, 0.78);
+}}
+
+label.assistant-bubble-ticks {{
+    color: @shell_info;
+    font-size: 11px;
+    font-weight: 700;
+}}
+"""
+
+
+def install_assistant_chat(root: Path) -> None:
+    """Jugoo's assistant card as a chat (bubbles, times) instead of a boxed TextView.
+
+    Upstream draws the message in a TextView over the twinkling starfield with
+    fractional font sizes, so the text looks soft and the card is a box inside a
+    box; its leave handler also passed ``self`` to a one-argument helper.
+    """
+    target = root / "shell/widgets/notificaciones/assistant_card.py"
+    if not target.parent.is_dir():
+        print(f"Aviso: se omite la tarjeta de chat del asistente: {target}", flush=True)
+        return
+    install_overlay_file(
+        Path(__file__).parent / "shell/widgets/notificaciones/assistant_card.py",
+        target,
+    )
+
+    style = root / "shell/style.css"
+    if ASSISTANT_CHAT_CSS_MARKER not in style.read_text(encoding="utf-8"):
+        _insert_css_before_desktop_block(style, ASSISTANT_CHAT_CSS)
+
+
+NOTIFICATION_CHAT_CSS_MARKER = "/* AidyCOS: notification history as a chat list"
+NOTIFICATION_CHAT_IMPORT = (
+    "\n\n# AidyCOS: chat-list rows (widgets/notificaciones/notification_chat_row.py).\n"
+    "try:\n"
+    "    from .notification_chat_row import NotificationChatRow as _AidyNotificationChatRow\n"
+    "except Exception as _aidycos_error:  # keep the stock rows if the overlay breaks\n"
+    '    print(f"shell: notification chat rows unavailable: {_aidycos_error}", flush=True)\n'
+    "    _AidyNotificationChatRow = NotificationGroupRow\n"
+)
+
+NOTIFICATION_CHAT_CSS = f"""
+{NOTIFICATION_CHAT_CSS_MARKER} (messaging-app look, theme colors only). */
+box.notification-popup-header {{
+    padding: 12px 10px 10px 16px;
+    border-bottom: 1px solid alpha(@shell_border_strong, 0.45);
+}}
+
+label.notification-popup-title {{
+    font-size: 15px;
+}}
+
+box.notification-popup-list {{
+    padding: 6px;
+}}
+
+box.notification-chat-row {{
+    padding: 10px 10px 10px 10px;
+    border-radius: 12px;
+    background-color: transparent;
+    border: 0;
+    border-bottom: 1px solid alpha(@shell_border_strong, 0.22);
+}}
+
+box.notification-chat-row:hover {{
+    background-color: @shell_hover_bg_soft;
+    border-bottom-color: transparent;
+}}
+
+box.notification-chat-row-critical {{
+    background-color: alpha(@shell_danger, 0.07);
+}}
+
+box.notification-chat-avatar {{
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 999px;
+    background-color: alpha(@shell_accent, 0.16);
+    border: 1px solid alpha(@shell_accent, 0.30);
+}}
+
+box.notification-chat-row-unread box.notification-chat-avatar {{
+    border-color: alpha(@shell_accent, 0.70);
+}}
+
+label.notification-chat-title {{
+    color: @shell_text_primary;
+    font-size: 14px;
+    font-weight: 500;
+    min-width: 0;
+}}
+
+box.notification-chat-row-unread label.notification-chat-title {{
+    font-weight: 700;
+}}
+
+label.notification-chat-time {{
+    color: @shell_text_secondary;
+    font-size: 11px;
+}}
+
+box.notification-chat-row-unread label.notification-chat-time {{
+    color: @shell_accent;
+    font-weight: 600;
+}}
+
+label.notification-chat-preview {{
+    color: @shell_text_secondary;
+    font-size: 13px;
+    min-width: 0;
+}}
+
+box.notification-chat-row-unread label.notification-chat-preview {{
+    color: alpha(@shell_text_primary, 0.86);
+}}
+
+label.notification-chat-badge {{
+    background-color: @shell_accent;
+    color: @shell_bar_bg;
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 999px;
+    padding: 0 6px;
+    min-width: 8px;
+    min-height: 20px;
+}}
+
+label.notification-chat-badge-read {{
+    background-color: alpha(@shell_text_secondary, 0.18);
+    color: @shell_text_secondary;
+}}
+
+label.notification-chat-urgent {{
+    background-color: alpha(@shell_danger, 0.18);
+    color: @shell_danger;
+    font-size: 10px;
+    font-weight: 700;
+    border-radius: 999px;
+    padding: 1px 7px;
+}}
+
+button.notification-chat-menu-button {{
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    border-radius: 999px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    color: @shell_text_secondary;
+    opacity: 0.55;
+}}
+
+box.notification-chat-row:hover button.notification-chat-menu-button,
+button.notification-chat-menu-button:checked {{
+    opacity: 1;
+}}
+
+button.notification-chat-menu-button:hover,
+button.notification-chat-menu-button:checked {{
+    background-color: @shell_hover_bg;
+    color: @shell_text_primary;
+}}
+
+popover.notification-chat-menu {{
+    background-color: @shell_surface_bg_panel;
+    border: 1px solid @shell_border_strong;
+    border-radius: 12px;
+    padding: 0 4px;
+    box-shadow: 0 8px 20px @shell_shadow;
+}}
+
+button.notification-chat-menu-item {{
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: @shell_text_primary;
+    font-size: 13px;
+}}
+
+button.notification-chat-menu-item:hover {{
+    background-color: @shell_hover_bg;
+}}
+
+button.notification-chat-menu-item-danger,
+button.notification-chat-menu-item-danger image {{
+    color: @shell_danger;
+}}
+
+box.notification-chat-row entry.notification-reply-entry {{
+    border-radius: 999px;
+    padding: 2px 12px;
+    min-height: 30px;
+    font-size: 13px;
+}}
+
+/* Group window (hovering a conversation): its notifications as bubbles. */
+box.notification-mini-row {{
+    background-color: @shell_hover_bg;
+    border: 1px solid alpha(@shell_border_strong, 0.35);
+    border-radius: 4px 14px 14px 14px;
+    padding: 6px 4px 6px 10px;
+    margin: 1px 28px 1px 2px;
+    box-shadow: 0 1px 2px alpha(@shell_shadow, 0.6);
+}}
+
+box.notification-mini-row:hover {{
+    background-color: mix(@shell_hover_bg, @shell_accent, 0.12);
+}}
+
+box.notification-mini-row image.notification-mini-row-icon {{
+    margin-top: 2px;
+}}
+
+label.notification-mini-row-summary {{
+    font-size: 13px;
+}}
+
+label.notification-mini-row-body {{
+    color: @shell_text_primary;
+    font-size: 13px;
+}}
+
+label.notification-mini-row-time {{
+    font-size: 11px;
+}}
+"""
+
+
+def _insert_css_before_desktop_block(style: Path, css: str) -> None:
+    text = style.read_text(encoding="utf-8")
+    backup = style.with_suffix(style.suffix + ".aidycos-backup")
+    if not backup.exists():
+        shutil.copy2(style, backup)
+    # The desktop-layer block asks to stay last; slot new rules before it.
+    index = text.find(DESKTOP_LAYER_LAST_MARKER)
+    if index >= 0:
+        text = text[:index].rstrip() + "\n\n" + css.strip() + "\n\n\n" + text[index:]
+    else:
+        text = text.rstrip() + "\n\n" + css.strip() + "\n"
+    style.write_text(text, encoding="utf-8")
+
+
+def install_notification_chat(root: Path) -> None:
+    """Notification history popup as a chat list (avatar, preview, unread count, ⋯ menu)."""
+    popup = root / "shell/widgets/notificaciones/notification_popup.py"
+    if not popup.is_file():
+        print(f"Aviso: se omite la lista de notificaciones tipo chat: {popup}", flush=True)
+        return
+    install_overlay_file(
+        Path(__file__).parent / "shell/widgets/notificaciones/notification_chat_row.py",
+        popup.with_name("notification_chat_row.py"),
+    )
+
+    text = popup.read_text(encoding="utf-8")
+    if "row = NotificationGroupRow(" not in text and "row = _AidyNotificationChatRow(" not in text:
+        print(f"Aviso: se omite la lista de notificaciones tipo chat: {popup}", flush=True)
+        return
+    try_replace_once(
+        popup,
+        "row = NotificationGroupRow(",
+        "row = _AidyNotificationChatRow(",
+        "usar filas tipo chat en las notificaciones",
+    )
+    text = popup.read_text(encoding="utf-8")
+    if "_AidyNotificationChatRow = NotificationGroupRow" not in text:
+        popup.write_text(text.rstrip() + NOTIFICATION_CHAT_IMPORT, encoding="utf-8")
+    try_replace_once(
+        popup,
+        "        header.pack_start(actions_row, False, False, 0)\n",
+        "        title_row.pack_start(actions_row, False, False, 0)\n",
+        "acciones de notificaciones en la fila del título",
+    )
+    try_replace_once(
+        popup,
+        'mark_all = Gtk.Button(label="Marcar todas leídas"',
+        'mark_all = Gtk.Button(label="Marcar leídas"',
+        "acortar «Marcar todas leídas»",
+    )
+    try_replace_once(
+        popup,
+        "            spacing=NOTIFICATION_POPUP_LIST_SPACING,\n",
+        "            spacing=2,\n",
+        "lista de notificaciones sin huecos entre filas",
+    )
+
+    style = root / "shell/style.css"
+    if NOTIFICATION_CHAT_CSS_MARKER not in style.read_text(encoding="utf-8"):
+        _insert_css_before_desktop_block(style, NOTIFICATION_CHAT_CSS)
+
+
 def install_wallpaper_fix(root: Path) -> None:
     """Wallpaper choices that stick and switch cleanly.
 
@@ -2277,6 +2692,25 @@ def install_new_instance_on_other_desktops(root: Path) -> None:
         "    return f\"{command} --new-window\"\n",
         "abrir OnlyOffice/Chrome en otro escritorio con ventana nueva",
     )
+    # Chrome's "Nueva ventana" .desktop action is the bare binary (same as the
+    # main Exec). A running Chrome then only re-activates its window and
+    # focus_on_activate drags you back to the other escritorio: no 2nd window.
+    try_replace_once(
+        models,
+        "    if application.new_instance_exec.strip():\n"
+        "        return application.new_instance_exec.strip()\n"
+        "    command = application.exec_cmd.strip()\n"
+        "    if not command:\n"
+        "        return \"\"\n",
+        "    command = application.exec_cmd.strip()\n"
+        "    action = application.new_instance_exec.strip()\n"
+        "    # An action identical to Exec (Chrome) adds no new-window flag.\n"
+        "    if action and action != command:\n"
+        "        return action\n"
+        "    if not command:\n"
+        "        return \"\"\n",
+        "Chrome: acción 'Nueva ventana' sin --new-window",
+    )
 
 
 def retire_bare_strawberry_fkeys(root: Path) -> None:
@@ -2534,14 +2968,8 @@ def main() -> None:
     install_native_workspace_dispatch(root)
     install_native_window_focus(root)
     install_session_menu_keyboard_focus(root)
-    assistant_card = root / "shell/widgets/notificaciones/assistant_card.py"
-    if assistant_card.is_file():
-        try_replace_once(
-            assistant_card,
-            "is_pointer_leaving_surface(self, event)",
-            "is_pointer_leaving_surface(event)",
-            "corregir compatibilidad del evento de salida del asistente",
-        )
+    install_assistant_chat(root)
+    install_notification_chat(root)
 
     # Do not show the Jugoo assistant card for the empty-board briefing.
     briefing = root / "shell/servicios/tareas/briefing.py"
