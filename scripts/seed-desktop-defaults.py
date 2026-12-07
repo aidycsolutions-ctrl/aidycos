@@ -31,37 +31,76 @@ def wallpaper_candidates(explicit: Path | None) -> list[Path]:
     return items
 
 
-def ensure_wallpaper_setting(settings_path: Path, wallpaper: Path) -> bool:
-    payload: dict
+WALLPAPER_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _read_settings(settings_path: Path) -> dict:
     if settings_path.is_file():
         try:
             payload = json.loads(settings_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
-            payload = {"version": 1, "values": {}}
+            payload = {}
     else:
-        payload = {"version": 1, "values": {}}
-    values = payload.setdefault("values", {})
-    if not isinstance(values, dict):
-        values = {}
-        payload["values"] = values
-    current = str(values.get("escritorio.wallpaper_path") or "").strip()
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    payload.setdefault("version", 1)
+    if not isinstance(payload.get("values"), dict):
+        payload["values"] = {}
+    return payload
+
+
+def installed_wallpaper(dest_dir: Path) -> Path | None:
+    """The copy Jugoo keeps as ``current.*`` (the user's last choice)."""
+    if not dest_dir.is_dir():
+        return None
+    matches = sorted(
+        path
+        for path in dest_dir.glob("current.*")
+        if path.is_file() and path.suffix.casefold() in WALLPAPER_SUFFIXES
+    )
+    return matches[0] if matches else None
+
+
+def ensure_wallpaper_setting(
+    settings_path: Path,
+    dest_dir: Path,
+    default_source: Path | None,
+) -> Path | None:
+    """Seed the AidyCOS wallpaper only when the user has none.
+
+    Updates run this script again, so it must never replace a wallpaper the
+    user picked in Configuración: an existing ``current.*`` copy wins, and an
+    explicitly cleared value ("Quitar fondo") is respected. Returns the path
+    written to settings.json, or ``None`` when nothing changed.
+    """
+    payload = _read_settings(settings_path)
+    values = payload["values"]
+    key = "escritorio.wallpaper_path"
+    current = str(values.get(key) or "").strip()
+    if key in values and not current:
+        return None  # The user removed the wallpaper on purpose.
     if current and Path(current).expanduser().is_file():
-        return False
-    values["escritorio.wallpaper_path"] = str(wallpaper)
+        return None
+
+    chosen = installed_wallpaper(dest_dir)
+    if chosen is None:
+        if default_source is None or not default_source.is_file():
+            return None
+        chosen = install_wallpaper_copy(default_source, dest_dir)
+    values[key] = str(chosen)
     values.setdefault("escritorio.wallpaper_fill", "crop")
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings_path.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    return True
+    return chosen
 
 
 def install_wallpaper_copy(source: Path, dest_dir: Path) -> Path:
+    """Copy the default image in; only called when no ``current.*`` exists."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    for old in dest_dir.glob("current.*"):
-        if old.is_file():
-            old.unlink(missing_ok=True)
     dest = dest_dir / f"current{source.suffix.casefold() or '.png'}"
     shutil.copy2(source, dest)
     return dest
@@ -342,15 +381,16 @@ def main() -> int:
             chosen = candidate
             break
     changed = False
-    if chosen is not None:
-        installed = install_wallpaper_copy(chosen, root / "wallpapers")
-        if ensure_wallpaper_setting(root / "settings.json", installed):
-            changed = True
-            print(f"Fondo de escritorio: {installed}")
-        else:
-            print(f"Fondo ya configurado; copia actualizada en {installed}")
-    else:
+    installed = ensure_wallpaper_setting(
+        root / "settings.json", root / "wallpapers", chosen
+    )
+    if installed is not None:
+        changed = True
+        print(f"Fondo de escritorio: {installed}")
+    elif chosen is None:
         print("No se encontró imagen de fondo por defecto.", flush=True)
+    else:
+        print("Fondo de escritorio del usuario conservado.")
 
     icons_path = root / "desktop-icons.json"
     before = _read_icons_payload(icons_path)

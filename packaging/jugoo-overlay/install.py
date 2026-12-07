@@ -542,6 +542,24 @@ def install_overlay_file(source: Path, destination: Path) -> None:
     shutil.copy2(source, destination)
 
 
+def install_wallpaper_fix(root: Path) -> None:
+    """Wallpaper choices that stick and switch cleanly.
+
+    Upstream always copied the picture to ``current.<ext>``: choosing another
+    JPG left the stored path unchanged, so Settings never re-applied it, and
+    swaybg was killed before its replacement started (a bare flash).
+    """
+    overlay = Path(__file__).parent / "shell"
+    target = root / "shell/settings/wallpaper.py"
+    if not target.is_file():
+        print(f"Aviso: se omite el ajuste del fondo de escritorio: {target}", flush=True)
+        return
+    install_overlay_file(overlay / "settings/wallpaper.py", target)
+    tests = root / "shell/tests/test_wallpaper.py"
+    if tests.is_file():
+        install_overlay_file(overlay / "tests/test_wallpaper.py", tests)
+
+
 def install_system_volume_read_fallback(audio: Path) -> None:
     """Ensure bar volume state can be read when pactl is down but wpctl works.
 
@@ -2490,6 +2508,7 @@ def main() -> None:
     install_host_identity(root)
     install_stats_fan_tooltip(root)
     install_bar_position(root)
+    install_wallpaper_fix(root)
     # Keep the Jugoo bar visible: do not retract under maximized floating windows.
     config = root / "shell/config.py"
     config_text = config.read_text(encoding="utf-8")

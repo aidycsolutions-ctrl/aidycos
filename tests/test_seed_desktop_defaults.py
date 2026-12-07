@@ -179,5 +179,79 @@ class SeedDesktopDefaultsTests(unittest.TestCase):
             self.assertNotIn("Archivos", [item["name"] for item in payload["icons"]])
 
 
+class SeedWallpaperTests(unittest.TestCase):
+    """Updates rerun the seed: the user's wallpaper must survive them."""
+
+    def _settings(self, path: Path) -> dict:
+        return json.loads(path.read_text(encoding="utf-8"))["values"]
+
+    def test_first_run_seeds_default_wallpaper(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            default = root / "aidycos.png"
+            default.write_bytes(b"default")
+            settings = root / "data" / "settings.json"
+            dest = root / "data" / "wallpapers"
+            installed = seed.ensure_wallpaper_setting(settings, dest, default)
+            self.assertIsNotNone(installed)
+            self.assertEqual(installed.read_bytes(), b"default")
+            self.assertEqual(self._settings(settings)["escritorio.wallpaper_path"], str(installed))
+            # A second run (an update) changes nothing.
+            self.assertIsNone(seed.ensure_wallpaper_setting(settings, dest, default))
+
+    def test_update_keeps_user_wallpaper(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            default = root / "aidycos.png"
+            default.write_bytes(b"default")
+            dest = root / "data" / "wallpapers"
+            dest.mkdir(parents=True)
+            mine = dest / "current.abc123.png"
+            mine.write_bytes(b"mine")
+            settings = root / "data" / "settings.json"
+            settings.write_text(
+                json.dumps({"version": 1, "values": {"escritorio.wallpaper_path": str(mine)}}),
+                encoding="utf-8",
+            )
+            self.assertIsNone(seed.ensure_wallpaper_setting(settings, dest, default))
+            self.assertEqual(mine.read_bytes(), b"mine")
+            self.assertEqual([p.name for p in dest.iterdir()], [mine.name])
+
+    def test_missing_path_points_back_to_installed_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            default = root / "aidycos.png"
+            default.write_bytes(b"default")
+            dest = root / "data" / "wallpapers"
+            dest.mkdir(parents=True)
+            mine = dest / "current.jpeg"
+            mine.write_bytes(b"mine")
+            settings = root / "data" / "settings.json"
+            settings.write_text(
+                json.dumps(
+                    {"version": 1, "values": {"escritorio.wallpaper_path": "/gone/pic.jpg"}}
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(seed.ensure_wallpaper_setting(settings, dest, default), mine)
+            self.assertEqual(mine.read_bytes(), b"mine")
+
+    def test_cleared_wallpaper_stays_cleared(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            default = root / "aidycos.png"
+            default.write_bytes(b"default")
+            settings = root / "data" / "settings.json"
+            settings.parent.mkdir(parents=True)
+            settings.write_text(
+                json.dumps({"version": 1, "values": {"escritorio.wallpaper_path": ""}}),
+                encoding="utf-8",
+            )
+            self.assertIsNone(
+                seed.ensure_wallpaper_setting(settings, root / "data" / "wallpapers", default)
+            )
+            self.assertEqual(self._settings(settings)["escritorio.wallpaper_path"], "")
+
+
 if __name__ == "__main__":
     unittest.main()
