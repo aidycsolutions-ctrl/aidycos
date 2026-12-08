@@ -1085,8 +1085,48 @@ def _alt_tab_candidates() -> list[dict[str, Any]]:
         and (window.get("workspace") or {}).get("id") == active_ws
         and not str((window.get("workspace") or {}).get("name") or "").startswith("special:")
     ]
-    windows.sort(key=lambda c: str(c.get("address") or ""))
-    return windows
+    return _alt_tab_one_per_dialog_app(windows)
+
+
+# Tk names its windows "Tk" (main) and "Toplevel" (dialogs) unless the app sets
+# its own class; AidyC in development runs like that.
+_TK_CLASSES = frozenset({"tk", "toplevel", "wish"})
+
+
+def _alt_tab_one_per_dialog_app(windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """AidyC / Tk apps count once in Alt+Tab: their most recently used window.
+
+    Their extra windows are modal dialogs (retiro de efectivo, contraseña de
+    Promo...) that grab the keyboard. Listed separately, Alt+Tab from the dialog
+    landed on the app's own main window, which hands focus straight back to the
+    dialog, so Alt+Tab could never leave the app; coming back it raised the main
+    window over the dialog. Browsers and other apps keep one entry per window
+    (two Chrome windows share a process but are both real windows).
+
+    Order stays stable across presses: each app sorts by its lowest address.
+    """
+    dialog_pids: set[int] = set()
+    for window in windows:
+        pid = int(window.get("pid") or 0)
+        if pid <= 0:
+            continue
+        app_class = str(window.get("class") or "").casefold().strip()
+        if app_class in _TK_CLASSES or is_aidyc_window(window):
+            dialog_pids.add(pid)
+
+    entries: list[tuple[str, dict[str, Any]]] = []
+    groups: dict[int, list[dict[str, Any]]] = {}
+    for window in windows:
+        pid = int(window.get("pid") or 0)
+        if pid in dialog_pids:
+            groups.setdefault(pid, []).append(window)
+        else:
+            entries.append((str(window.get("address") or ""), window))
+    for members in groups.values():
+        newest = min(members, key=_focus_history_id)
+        entries.append((min(str(m.get("address") or "") for m in members), newest))
+    entries.sort(key=lambda entry: entry[0])
+    return [window for _key, window in entries]
 
 
 def _alt_tab_active_index(addresses: list[str]) -> int:

@@ -193,6 +193,47 @@ class MinimizeFocusTests(unittest.TestCase):
             candidates = ventanas._alt_tab_candidates()
         self.assertEqual([window["address"] for window in candidates], ["0xaaa"])
 
+    def _alt_tab_scene(self, *windows: dict, active: str) -> list[str]:
+        """Run cmd_alt_tab over ``windows``; return the address it focused."""
+        requests: list[str] = []
+
+        def fake_query(name: str):
+            if name == "activewindow":
+                return {"address": active}
+            if name == "activeworkspace":
+                return {"id": 1, "name": "1"}
+            if name == "clients":
+                return list(windows)
+            return {}
+
+        with (
+            mock.patch.object(ventanas, "query", side_effect=fake_query),
+            mock.patch.object(ventanas, "request", side_effect=lambda cmd: requests.append(cmd)),
+            mock.patch.object(ventanas, "_executable", return_value="/usr/bin/python3"),
+        ):
+            ventanas.cmd_alt_tab()
+        return [cmd.rsplit(":", 1)[1] for cmd in requests if cmd.startswith("dispatch focuswindow")]
+
+    def test_alt_tab_from_aidyc_dialog_leaves_the_app(self) -> None:
+        # Claude < Retiro < AidyC by address: Alt+Tab from the dialog used to
+        # land on AidyC's own main window (which sends focus back to the dialog).
+        other = dict(_window("0xa00", focus=2, class_name="claude"), pid=10)
+        dialog = dict(_window("0xb00", focus=0, class_name="Toplevel", title="Retirar Efectivo"), pid=20)
+        main = dict(_window("0xc00", focus=1, class_name="Tk", title="AidyC"), pid=20)
+        self.assertEqual(self._alt_tab_scene(other, dialog, main, active="0xb00"), ["0xa00"])
+
+    def test_alt_tab_back_to_aidyc_lands_on_its_dialog(self) -> None:
+        other = dict(_window("0xa00", focus=0, class_name="claude"), pid=10)
+        dialog = dict(_window("0xc00", focus=1, class_name="Toplevel", title="Contraseña"), pid=20)
+        main = dict(_window("0xb00", focus=2, class_name="Tk", title="AidyC"), pid=20)
+        self.assertEqual(self._alt_tab_scene(other, dialog, main, active="0xa00"), ["0xc00"])
+
+    def test_alt_tab_keeps_each_browser_window(self) -> None:
+        # Two Chrome windows share a process but are both real windows.
+        first = dict(_window("0xa00", focus=0, class_name="google-chrome"), pid=30)
+        second = dict(_window("0xb00", focus=1, class_name="google-chrome"), pid=30)
+        self.assertEqual(self._alt_tab_scene(first, second, active="0xa00"), ["0xb00"])
+
     def test_cmd_alt_tab_does_not_switch_workspace(self) -> None:
         first = _window("0xaaa", workspace="1", workspace_id=1)
         second = _window("0xbbb", workspace="1", workspace_id=1)
