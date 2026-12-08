@@ -130,6 +130,12 @@ class CalcWindow(Gtk.Window):
     def _build_display(self) -> Gtk.Box:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.get_style_context().add_class("calc-display")
+        # El total va arriba y la operación debajo, para leerlo de un vistazo.
+        self.result_label = Gtk.Label(label="0")
+        self.result_label.set_xalign(1)
+        self.result_label.set_selectable(False)
+        self.result_label.get_style_context().add_class("calc-result")
+        box.pack_start(self.result_label, False, False, 0)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.expr_label = Gtk.Label(label="")
         self.expr_label.set_xalign(1)
@@ -142,11 +148,6 @@ class CalcWindow(Gtk.Window):
         back.connect("clicked", lambda _button: self.backspace())
         row.pack_start(back, False, False, 0)
         box.pack_start(row, False, False, 0)
-        self.result_label = Gtk.Label(label="0")
-        self.result_label.set_xalign(1)
-        self.result_label.set_selectable(False)
-        self.result_label.get_style_context().add_class("calc-result")
-        box.pack_start(self.result_label, False, False, 0)
         return box
 
     def _build_history(self) -> Gtk.ScrolledWindow:
