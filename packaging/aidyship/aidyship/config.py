@@ -14,11 +14,17 @@ from .paths import config_path
 class ShipConfig:
     favorites: list[str] = field(default_factory=list)
     last_repo: str = ""
+    server_url: str = ""
+    last_compile_version: str = ""
+    last_linux: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "favorites": list(self.favorites),
             "last_repo": self.last_repo,
+            "server_url": self.server_url,
+            "last_compile_version": self.last_compile_version,
+            "last_linux": self.last_linux,
         }
 
     @classmethod
@@ -29,9 +35,13 @@ class ShipConfig:
             text = str(item).strip()
             if text and text not in favorites:
                 favorites.append(text)
+        linux = raw.get("last_linux", True)
         return cls(
             favorites=favorites,
             last_repo=str(raw.get("last_repo") or "").strip(),
+            server_url=str(raw.get("server_url") or "").strip(),
+            last_compile_version=str(raw.get("last_compile_version") or "").strip(),
+            last_linux=bool(linux) if not isinstance(linux, str) else linux.lower() not in {"0", "false", "no"},
         )
 
 

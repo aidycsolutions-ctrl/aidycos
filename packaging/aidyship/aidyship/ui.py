@@ -11,7 +11,9 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 from .branding import apply_aidyship_branding, load_logo_pixbuf
+from .compile import BuildProfile, compile_aidyc, detect_build_profile
 from .config import ShipConfig, add_favorite, load_config, remove_favorite, save_config
+from .licenses import Negocio, fetch_negocios, filter_negocios
 from .gitops import (
     ChangedFile,
     RepoStatus,
@@ -69,6 +71,7 @@ def _install_style() -> None:
             caret-color: #102027;
         }}
         window.aidyship button {{ color: #102027; }}
+        window.aidyship expander, window.aidyship expander title {{ color: #102027; }}
         """.encode("utf-8")
     )
     screen = Gtk.Window().get_screen()
@@ -82,7 +85,7 @@ def _install_style() -> None:
 class ShipWindow(Gtk.Window):
     def __init__(self) -> None:
         super().__init__(title="AidyShip")
-        self.set_default_size(920, 620)
+        self.set_default_size(960, 720)
         self.set_border_width(0)
         self.get_style_context().add_class("aidyship")
         apply_aidyship_branding(self)
@@ -91,6 +94,9 @@ class ShipWindow(Gtk.Window):
         self.session = GitHubSession(logged_in=False)
         self.repo: Path | None = None
         self.deploy_profile: DeployProfile | None = None
+        self.build_profile: BuildProfile | None = None
+        self._negocios: list[Negocio] = []
+        self._selected_padres: set[str] = set()
         self.status = RepoStatus(root=Path("."))
         self._file_checks: dict[str, Gtk.CheckButton] = {}
         self._busy = False
@@ -243,6 +249,71 @@ class ShipWindow(Gtk.Window):
         actions.pack_start(self.btn_deploy, False, False, 0)
         self._set_deploy_buttons_visible(False)
 
+        self.compile_box = Gtk.Expander(label="Compilar AidyC")
+        self.compile_box.set_expanded(False)
+        main.pack_start(self.compile_box, False, False, 0)
+        compile_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        compile_inner.set_margin_top(6)
+        self.compile_box.add(compile_inner)
+
+        compile_hint = Gtk.Label(
+            label="Destinatarios desde las licencias/bases MySQL de AidyC-web. No hace falta abrir GitHub."
+        )
+        compile_hint.set_xalign(0)
+        compile_hint.set_line_wrap(True)
+        compile_hint.get_style_context().add_class("ship-muted")
+        compile_inner.pack_start(compile_hint, False, False, 0)
+
+        ver_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        compile_inner.pack_start(ver_row, False, False, 0)
+        ver_lbl = Gtk.Label(label="Versión")
+        ver_row.pack_start(ver_lbl, False, False, 0)
+        self.version_entry = Gtk.Entry()
+        self.version_entry.set_placeholder_text("v35.0")
+        if self.cfg.last_compile_version:
+            self.version_entry.set_text(self.cfg.last_compile_version)
+        ver_row.pack_start(self.version_entry, True, True, 0)
+        self.chk_linux = Gtk.CheckButton(label="También Linux (.deb)")
+        self.chk_linux.set_active(self.cfg.last_linux)
+        ver_row.pack_start(self.chk_linux, False, False, 0)
+
+        search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        compile_inner.pack_start(search_row, False, False, 0)
+        self.padre_search = Gtk.Entry()
+        self.padre_search.set_placeholder_text("Buscar negocio o padre…")
+        self.padre_search.connect("changed", lambda *_: self._render_padres())
+        search_row.pack_start(self.padre_search, True, True, 0)
+        self.btn_reload_padres = Gtk.Button(label="Buscar en MySQL")
+        self.btn_reload_padres.connect("clicked", self._on_reload_padres)
+        search_row.pack_start(self.btn_reload_padres, False, False, 0)
+
+        dest_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        compile_inner.pack_start(dest_row, False, False, 0)
+        self.chk_todos = Gtk.CheckButton(label="Todos los padres")
+        self.chk_todos.set_active(True)
+        self.chk_todos.connect("toggled", self._on_todos_toggled)
+        dest_row.pack_start(self.chk_todos, False, False, 0)
+        self.padres_summary = Gtk.Label(label="Destino: todos")
+        self.padres_summary.set_xalign(0)
+        self.padres_summary.get_style_context().add_class("ship-muted")
+        dest_row.pack_start(self.padres_summary, True, True, 0)
+
+        padres_scroll = Gtk.ScrolledWindow()
+        padres_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        padres_scroll.set_min_content_height(140)
+        compile_inner.pack_start(padres_scroll, True, True, 0)
+        self.padres_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        padres_scroll.add(self.padres_box)
+
+        self.btn_compile = Gtk.Button(label="Compilar AidyC")
+        self.btn_compile.get_style_context().add_class("ship-deploy")
+        self.btn_compile.connect("clicked", self._on_compile)
+        compile_inner.pack_start(self.btn_compile, False, False, 0)
+        self._padre_checks: dict[str, Gtk.CheckButton] = {}
+        self._set_compile_visible(False)
+        # Keep the compile section header on-screen below the repository actions.
+        main.reorder_child(self.compile_box, 2)
+
         self.notice = Gtk.Label(label="")
         self.notice.set_xalign(0)
         self.notice.set_line_wrap(True)
@@ -284,6 +355,8 @@ class ShipWindow(Gtk.Window):
             self.btn_deploy,
             self.btn_select_all,
             self.btn_select_none,
+            self.btn_compile,
+            self.btn_reload_padres,
         ):
             widget.set_sensitive(not busy)
 
@@ -293,6 +366,122 @@ class ShipWindow(Gtk.Window):
                 widget.show()
             else:
                 widget.hide()
+
+    def _set_compile_visible(self, visible: bool) -> None:
+        self.compile_box.set_no_show_all(not visible)
+        if visible:
+            self.compile_box.show()
+        else:
+            self.compile_box.hide()
+
+    def _on_reload_padres(self, *_args) -> None:
+        if self._busy:
+            return
+        self.btn_reload_padres.set_sensitive(False)
+        self._set_notice("Consultando licencias y bases de AidyC-web…")
+
+        def work() -> None:
+            try:
+                items = fetch_negocios(self.cfg.server_url)
+                GLib.idle_add(self._apply_padres, items, "Padres actualizados.", True)
+            except Exception as exc:  # noqa: BLE001
+                GLib.idle_add(self._apply_padres, [], f"No se pudieron cargar los padres: {exc}", False)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_padres(self, items: list[Negocio], message: str, ok: bool) -> bool:
+        self._negocios = items
+        self.btn_reload_padres.set_sensitive(not self._busy)
+        self._render_padres()
+        self._set_notice(message, ok=ok)
+        return False
+
+    def _render_padres(self) -> None:
+        for child in list(self.padres_box.get_children()):
+            self.padres_box.remove(child)
+        self._padre_checks.clear()
+        for item in filter_negocios(self._negocios, self.padre_search.get_text()):
+            check = Gtk.CheckButton(label=item.label)
+            check.set_active(item.padre in self._selected_padres)
+            check.set_sensitive(not self.chk_todos.get_active())
+            check.connect("toggled", self._on_padre_toggled, item.padre)
+            self._padre_checks[item.padre] = check
+            self.padres_box.pack_start(check, False, False, 0)
+        if not self._padre_checks:
+            label = "No hay resultados." if self._negocios else "Pulsa «Buscar en MySQL» para cargar los padres."
+            empty = Gtk.Label(label=label)
+            empty.set_xalign(0)
+            empty.get_style_context().add_class("ship-muted")
+            self.padres_box.pack_start(empty, False, False, 0)
+        self.padres_box.show_all()
+        self._update_padres_summary()
+
+    def _on_padre_toggled(self, check: Gtk.CheckButton, padre: str) -> None:
+        if check.get_active():
+            self._selected_padres.add(padre)
+        else:
+            self._selected_padres.discard(padre)
+        self._update_padres_summary()
+
+    def _on_todos_toggled(self, *_args) -> None:
+        all_parents = self.chk_todos.get_active()
+        for check in self._padre_checks.values():
+            check.set_sensitive(not all_parents)
+        self._update_padres_summary()
+
+    def _update_padres_summary(self) -> None:
+        if self.chk_todos.get_active():
+            self.padres_summary.set_text(f"Destino: todos ({len(self._negocios)} encontrados)")
+        else:
+            self.padres_summary.set_text(f"Destino: {len(self._selected_padres)} padre(s) seleccionado(s)")
+
+    def _on_compile(self, *_args) -> None:
+        if self._busy:
+            return
+        if self.repo is None or self.build_profile is None:
+            self._set_notice("Selecciona el repositorio AidyC para compilar.", ok=False)
+            return
+        if not self.session.logged_in:
+            self._set_notice("Conecta GitHub antes de iniciar la compilación.", ok=False)
+            return
+        version = self.version_entry.get_text().strip()
+        linux = self.chk_linux.get_active()
+        todos = self.chk_todos.get_active()
+        parents = sorted(self._selected_padres)
+        self._set_busy(True)
+        self._set_notice("Validando el workflow e iniciando la compilación…")
+
+        def work() -> None:
+            try:
+                result = compile_aidyc(
+                    self.repo,
+                    version,
+                    padres=parents,
+                    todos=todos,
+                    linux=linux,
+                    profile=self.build_profile,
+                )
+                GLib.idle_add(self._finish_compile, result, version, linux)
+            except Exception as exc:  # noqa: BLE001
+                GLib.idle_add(self._finish_compile_error, str(exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_compile(self, result, version: str, linux: bool) -> bool:
+        self._set_busy(False)
+        if result.ok:
+            self.cfg.last_compile_version = version
+            self.cfg.last_linux = linux
+            save_config(self.cfg)
+        self._set_notice(result.detail, ok=result.ok)
+        if result.ok:
+            self._notify(result.detail)
+        return False
+
+    def _finish_compile_error(self, message: str) -> bool:
+        self._set_busy(False)
+        self._set_notice(f"No se pudo iniciar la compilación: {message}", ok=False)
+        return False
 
     def refresh_auth(self) -> None:
         def work() -> None:
@@ -421,7 +610,9 @@ class ShipWindow(Gtk.Window):
         if self.repo and str(self.repo) == path:
             self.repo = None
             self.deploy_profile = None
+            self.build_profile = None
             self._set_deploy_buttons_visible(False)
+            self._set_compile_visible(False)
             self.repo_meta.set_text("Elige o añade un repositorio")
             self._clear_files()
         self._set_notice("Favorito eliminado.")
@@ -433,7 +624,11 @@ class ShipWindow(Gtk.Window):
             return
         self.repo = root
         self.deploy_profile = detect_deploy_profile(root)
+        self.build_profile = detect_build_profile(root)
         self._set_deploy_buttons_visible(bool(self.deploy_profile and self.deploy_profile.can_deploy))
+        self._set_compile_visible(self.build_profile is not None)
+        if self.build_profile is not None and not self._negocios:
+            self._on_reload_padres()
         self.cfg.last_repo = str(root)
         if str(root) not in self.cfg.favorites:
             self.cfg = add_favorite(self.cfg, root)
@@ -467,6 +662,8 @@ class ShipWindow(Gtk.Window):
         bits.append(f"{len(status.files)} cambio(s)")
         if self.deploy_profile and self.deploy_profile.can_deploy:
             bits.append(f"deploy {self.deploy_profile.deploy_host}")
+        if self.build_profile:
+            bits.append(f"compilar {self.build_profile.slug}")
         self.repo_meta.set_text("  ·  ".join(bits))
         self._render_files(status.files)
         self._set_notice("Estado actualizado.", ok=True)

@@ -9,6 +9,8 @@ from . import __version__
 from .config import add_favorite, load_config
 from .gitops import find_git_root, repo_status
 from .github_auth import auth_status, logout, setup_git_credentials, start_login_flow
+from .compile import compile_aidyc, detect_build_profile
+from .licenses import fetch_negocios, filter_negocios
 from .publish import deploy_only, detect_deploy_profile, publish_repo
 
 
@@ -34,6 +36,15 @@ def main(argv: list[str] | None = None) -> int:
     p_pub.add_argument("--deploy", action="store_true", help="Tras el push, deploy remoto")
     p_dep = sub.add_parser("deploy", help="Solo deploy remoto (AidyC-web / PythonAnywhere)")
     p_dep.add_argument("path", nargs="?", default=".", help="Ruta del repo")
+    p_build = sub.add_parser("compile", help="Compilar AidyC en GitHub Actions")
+    p_build.add_argument("path", nargs="?", default=".", help="Ruta del repo Aidyc")
+    p_build.add_argument("-v", "--version", required=True, help="Versión (ej: v35.0)")
+    p_build.add_argument("--padres", default="", help="Padres separados por coma")
+    p_build.add_argument("--todos", action="store_true", help="Publicar la versión para todos")
+    p_build.add_argument("--linux", action=argparse.BooleanOptionalAction, default=True, help="También Linux")
+    p_search = sub.add_parser("padres", help="Buscar padres/licencias en AidyC-web (MySQL)")
+    p_search.add_argument("query", nargs="?", default="", help="Texto a filtrar")
+    p_search.add_argument("--server", default="", help="URL de AidyC-web")
 
     args = parser.parse_args(argv)
 
@@ -110,6 +121,35 @@ def main(argv: list[str] | None = None) -> int:
         ok, detail = deploy_only(root)
         print(detail)
         return 0 if ok else 1
+
+    if args.cmd == "padres":
+        try:
+            items = fetch_negocios(args.server)
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        for item in filter_negocios(items, args.query):
+            print(item.label)
+        return 0
+
+    if args.cmd == "compile":
+        root = find_git_root(args.path)
+        if root is None:
+            print("No es un repositorio git.", file=sys.stderr)
+            return 1
+        if detect_build_profile(root) is None:
+            print("Este repo no es AidyC.", file=sys.stderr)
+            return 1
+        padres = [part.strip() for part in args.padres.split(",") if part.strip()]
+        result = compile_aidyc(
+            root,
+            args.version,
+            padres=padres,
+            todos=bool(args.todos) or not padres,
+            linux=bool(args.linux),
+        )
+        print(result.detail)
+        return 0 if result.ok else 1
 
     parser.error(f"comando desconocido: {args.cmd}")
     return 2

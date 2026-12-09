@@ -20,6 +20,10 @@ def gh_bin() -> str | None:
     return shutil.which("gh")
 
 
+def run_gh(args: list[str], *, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
+    return _run_gh(args, timeout=timeout)
+
+
 def _run_gh(args: list[str], *, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
     binary = gh_bin()
     if not binary:
