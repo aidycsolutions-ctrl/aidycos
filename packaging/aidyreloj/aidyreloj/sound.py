@@ -67,6 +67,10 @@ class Ringer:
         self.active = False
         if self._process is not None and self._process.poll() is None:
             self._process.terminate()
+            try:
+                self._process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
         self._process = None
 
 

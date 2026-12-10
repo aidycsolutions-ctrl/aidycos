@@ -91,6 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     alarm.add_argument("hora", nargs="?", default="ver")
     alarm.add_argument("extra", nargs="?", default=None)
     alarm.add_argument("--nombre", default="")
+    alarm.add_argument("--12h", dest="doce_horas", action="store_true", help="Con apagar HH:MM: también la misma hora +12 h")
     alarm.add_argument("--dias", default=None, help="0=lunes … 6=domingo, p. ej. 0,1,2,3,4; o diario/laborables/finde")
 
     sub.add_parser("silenciar", help="Parar lo que esté sonando")
@@ -133,7 +134,8 @@ def apply_command(args: argparse.Namespace, now: float) -> tuple[Callable[[core.
         if args.hora in {"apagar", "cancelar"}:
             if args.extra:
                 hour, minute = parse_time(args.extra)
-                return (lambda s: core.disable_alarms(s, hour, minute)), "alarmas"
+                either = args.doce_horas
+                return (lambda s: core.disable_alarms(s, hour, minute, twelve_hour=either)), "alarmas"
             return core.disable_alarms, "alarmas"
         hour, minute = parse_time(args.hora)
         days = parse_days(args.dias)

@@ -384,15 +384,23 @@ def describe_next(alarm: dict[str, Any], now: float) -> str:
     return "Suena en " + " y ".join(parts)
 
 
-def disable_alarms(state: State, hour: int | None = None, minute: int | None = None) -> str:
+def disable_alarms(
+    state: State,
+    hour: int | None = None,
+    minute: int | None = None,
+    *,
+    twelve_hour: bool = False,
+) -> str:
     """Voice «apaga la alarma»: silence a ringing one first, else switch alarms off."""
     if any(item["kind"] == "alarm" for item in state["ringing"]):
         state["ringing"] = [item for item in state["ringing"] if item["kind"] != "alarm"]
         return "Alarma apagada"
     changed = 0
     for alarm in state["alarms"]:
-        if hour is not None and (alarm["hour"], alarm["minute"]) != (hour, minute or 0):
-            continue
+        if hour is not None:
+            hours = {hour % 12, hour % 12 + 12} if twelve_hour else {hour}
+            if alarm["hour"] not in hours or alarm["minute"] != (minute or 0):
+                continue
         if alarm["enabled"]:
             alarm["enabled"] = False
             changed += 1

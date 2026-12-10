@@ -6,6 +6,7 @@ Adds to the built-in catalog:
 * the Wi-Fi and Bluetooth panels of the bar;
 * system volume: up, down, mute, unmute and fixed levels («volumen al cuarenta»);
 * «cierra la ventana» for the focused window;
+* Reloj: stopwatch, timers and alarms with spoken numbers (``aidycos_reloj``);
 * AidyCOS targets for the built-ins (Firefox ESR, AidyCExplorer);
 * Spanish names for the AidyC apps («abre el chat»): Vosk only writes words of
   its Spanish dictionary, so it can never hear «AidyChat» or «AidyShip»;
@@ -612,5 +613,9 @@ def run_system_voice_command(target: str, shell: Any, runner: Runner = _default_
         close_active_window(runner)
     elif target.startswith("app:close:"):
         close_application(_find_app(shell, target.split(":", 2)[2]), runner)
+    elif target.startswith("reloj:"):
+        from .aidycos_reloj import run_clock_command
+
+        run_clock_command(target)
     else:
         raise RuntimeError(f"comando de voz desconocido: {target}")

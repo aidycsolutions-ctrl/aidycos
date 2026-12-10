@@ -43,7 +43,9 @@ def _install_style() -> None:
         .reloj-header label {{ color: #ffffff; }}
         .reloj-now {{ font-size: 18px; font-weight: bold; }}
         .reloj-tabs {{ background: #ffffff; padding: 6px; }}
-        .reloj-tabs button {{ border-radius: 8px; padding: 4px 14px; font-weight: 600; }}
+        .reloj-tabs button {{
+            background: #E8EEF0; border: none; box-shadow: none; border-radius: 8px; padding: 4px 14px; font-weight: 600;
+        }}
         .reloj-tabs button:checked, .reloj-tabs button:checked label {{ background: {TEAL}; color: #ffffff; }}
         .reloj-big {{ font-size: 54px; font-weight: bold; font-feature-settings: "tnum"; }}
         .reloj-mid {{ font-size: 30px; font-weight: bold; font-feature-settings: "tnum"; }}
@@ -54,16 +56,25 @@ def _install_style() -> None:
             background: {MINT}; color: {TEAL}; font-weight: bold; border-radius: 22px; padding: 8px 22px;
         }}
         button.reloj-soft {{ background: #E8EEF0; border-radius: 22px; padding: 8px 18px; font-weight: 600; }}
-        button.reloj-quick {{ background: #ffffff; border-radius: 16px; padding: 4px 10px; }}
-        button.reloj-icon {{ background: transparent; border: none; padding: 4px; min-width: 28px; }}
-        button.reloj-day {{ min-width: 30px; border-radius: 15px; padding: 2px; }}
+        button.reloj-quick {{ background: #ffffff; border: 1px solid #cfd8dc; border-radius: 16px; padding: 4px 10px; }}
+        button.reloj-icon {{ background: transparent; border: none; box-shadow: none; padding: 4px; min-width: 30px; }}
+        button.reloj-icon:hover {{ background: #E8EEF0; }}
+        button.reloj-day {{ background: #E8EEF0; border: none; box-shadow: none; min-width: 30px; border-radius: 15px; padding: 2px; }}
+        window.aidyreloj entry, window.aidyreloj spinbutton {{
+            background: #ffffff; color: {INK}; border: 1px solid #cfd8dc; box-shadow: none;
+        }}
+        window.aidyreloj spinbutton button {{ background: #E8EEF0; color: {INK}; border-color: #cfd8dc; box-shadow: none; }}
+        window.aidyreloj switch {{ background: #cfd8dc; border-color: #b0bec5; }}
+        window.aidyreloj switch:checked {{ background: {MINT}; }}
+        window.aidyreloj switch slider {{ background: #ffffff; border-color: #b0bec5; }}
+        window.aidyreloj switch label, window.aidyreloj switch image {{ color: transparent; }}
         button.reloj-day:checked, button.reloj-day:checked label {{ background: {TEAL}; color: #ffffff; }}
         .reloj-ringing {{ background: {ALERT}; padding: 12px; }}
         .reloj-ringing label {{ color: #ffffff; font-weight: bold; font-size: 16px; }}
         .reloj-ringing button, .reloj-ringing button label {{
             background: #ffffff; color: {ALERT}; font-weight: bold; border-radius: 18px; padding: 6px 16px;
         }}
-        progressbar trough {{ min-height: 6px; border-radius: 3px; }}
+        progressbar trough {{ min-height: 6px; border-radius: 3px; background: #E8EEF0; border: none; }}
         progressbar progress {{ min-height: 6px; border-radius: 3px; background: {MINT}; }}
         """.encode()
     )
@@ -90,6 +101,13 @@ def _button(text: str, handler, *classes: str, tooltip: str = "") -> Gtk.Button:
     if tooltip:
         button.set_tooltip_text(tooltip)
     return button
+
+
+def _icon_button(icon: str, handler, tooltip: str) -> Gtk.Button:
+    button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+    button.connect("clicked", lambda _b: handler())
+    button.set_tooltip_text(tooltip)
+    return _css(button, "reloj-icon")
 
 
 def _spin(upper: int, value: int, width: int = 2) -> Gtk.SpinButton:
@@ -374,12 +392,15 @@ class RelojWindow(Gtk.Window):
             top.pack_start(texts, True, True, 0)
             ident = timer["id"]
             top.pack_start(
-                _button("▶" if paused else "⏸", lambda i=ident: _later(self.app.timer_toggle, i), "reloj-icon",
-                        tooltip="Continuar" if paused else "Pausar"),
+                _icon_button(
+                    "media-playback-start-symbolic" if paused else "media-playback-pause-symbolic",
+                    lambda i=ident: _later(self.app.timer_toggle, i),
+                    "Continuar" if paused else "Pausar",
+                ),
                 False, False, 0,
             )
-            top.pack_start(_button("↺", lambda i=ident: _later(self.app.timer_restart, i), "reloj-icon", tooltip="Reiniciar"), False, False, 0)
-            top.pack_start(_button("✕", lambda i=ident: _later(self.app.timer_delete, i), "reloj-icon", tooltip="Quitar"), False, False, 0)
+            top.pack_start(_icon_button("view-refresh-symbolic", lambda i=ident: _later(self.app.timer_restart, i), "Reiniciar"), False, False, 0)
+            top.pack_start(_icon_button("window-close-symbolic", lambda i=ident: _later(self.app.timer_delete, i), "Quitar"), False, False, 0)
             card.pack_start(top, False, False, 0)
             progress = Gtk.ProgressBar()
             card.pack_start(progress, False, False, 0)
@@ -409,7 +430,7 @@ class RelojWindow(Gtk.Window):
             ident = alarm["id"]
             switch.connect("notify::active", lambda sw, _p, i=ident: _later(self.app.alarm_enable, i, sw.get_active()))
             card.pack_start(switch, False, False, 0)
-            card.pack_start(_button("✕", lambda i=ident: _later(self.app.alarm_delete, i), "reloj-icon", tooltip="Borrar"), False, False, 0)
+            card.pack_start(_icon_button("user-trash-symbolic", lambda i=ident: _later(self.app.alarm_delete, i), "Borrar"), False, False, 0)
             if not alarm["enabled"]:
                 _css(card, "reloj-off")
             self.alarm_list.pack_start(card, False, False, 0)

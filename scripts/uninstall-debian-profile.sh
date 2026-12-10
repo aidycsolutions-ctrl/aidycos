@@ -391,6 +391,7 @@ remove_system_binaries() {
     /usr/local/bin/aidylink \
     /usr/local/bin/aidyship \
     /usr/local/bin/aidycalc \
+    /usr/local/bin/aidyreloj \
     /usr/local/bin/aidypaint \
     /usr/local/bin/aidycexplorer \
     /usr/local/bin/aidycos-onlyoffice \
@@ -414,12 +415,14 @@ remove_system_binaries() {
   remove_path "$(sys /usr/share/applications/aidychat.desktop)"
   remove_path "$(sys /usr/share/applications/aidyship.desktop)"
   remove_path "$(sys /usr/share/applications/aidycalc.desktop)"
+  remove_path "$(sys /usr/share/applications/aidyreloj.desktop)"
   remove_path "$(sys /usr/share/applications/aidypaint.desktop)"
   remove_path "$(sys /usr/share/applications/aidycexplorer.desktop)"
   remove_path "$(sys /usr/share/pixmaps/aidyc.png)"
   remove_path "$(sys /usr/share/pixmaps/aidychat.png)"
   remove_path "$(sys /usr/share/pixmaps/aidyship.png)"
   remove_path "$(sys /usr/share/pixmaps/aidycalc.png)"
+  remove_path "$(sys /usr/share/pixmaps/aidyreloj.png)"
   remove_path "$(sys /usr/share/pixmaps/aidypaint.png)"
   remove_path "$(sys /usr/share/pixmaps/aidycexplorer.png)"
   local size
@@ -428,6 +431,7 @@ remove_system_binaries() {
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidychat.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidyship.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidycalc.png)"
+    remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidyreloj.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidypaint.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidycexplorer.png)"
   done
@@ -451,6 +455,7 @@ restore_or_remove_jugoo() {
   remove_path "$(sys /opt/aidyc/aidylink)"
   remove_path "$(sys /opt/aidyc/aidyship)"
   remove_path "$(sys /opt/aidyc/aidycalc)"
+  remove_path "$(sys /opt/aidyc/aidyreloj)"
   remove_path "$(sys /opt/aidyc/aidypaint)"
   remove_path "$(sys /opt/aidyc/aidycexplorer)"
   # Keep /opt/aidyc if AidyC or other apps remain.
@@ -547,6 +552,7 @@ remove_user_bits() {
     aidychat.desktop \
     aidyship.desktop \
     aidycalc.desktop \
+    aidyreloj.desktop \
     aidypaint.desktop \
     aidycexplorer.desktop \
     aidylink.desktop
@@ -563,6 +569,7 @@ remove_user_bits() {
     remove_path "${icons}/${size}x${size}/apps/aidychat.png"
     remove_path "${icons}/${size}x${size}/apps/aidyship.png"
     remove_path "${icons}/${size}x${size}/apps/aidycalc.png"
+    remove_path "${icons}/${size}x${size}/apps/aidyreloj.png"
     remove_path "${icons}/${size}x${size}/apps/aidypaint.png"
     remove_path "${icons}/${size}x${size}/apps/aidycexplorer.png"
   done
@@ -576,6 +583,7 @@ remove_user_bits() {
     aidylink \
     aidyship \
     aidycalc \
+    aidyreloj \
     aidypaint \
     aidycexplorer
   do

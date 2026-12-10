@@ -1123,6 +1123,58 @@ install_aidycalc() {
 }
 install_aidycalc
 
+install_aidyreloj() {
+  local aidyreloj_dir=/opt/aidyc/aidyreloj
+  local desktop_dir="${HOME}/.local/share/applications"
+  local desktop_entry="${ROOT}/packaging/aidyreloj/aidyreloj.desktop"
+  local icon_size
+  local reloj_pkg reloj_missing=()
+  # sound-theme-freedesktop: the alarm-clock-elapsed sound it rings with.
+  for reloj_pkg in python3-gi gir1.2-gtk-3.0 sound-theme-freedesktop; do
+    if ! dpkg-query -W -f='${db:Status-Status}' "${reloj_pkg}" 2>/dev/null | grep -qx 'installed'; then
+      reloj_missing+=("${reloj_pkg}")
+    fi
+  done
+  if ((${#reloj_missing[@]})); then
+    sudo apt-get install -y --no-install-recommends "${reloj_missing[@]}"
+  fi
+  sudo install -d -m 0755 "${aidyreloj_dir}/aidyreloj" /usr/local/bin /usr/share/applications
+  sudo install -m 0644 "${ROOT}/packaging/aidyreloj/aidyreloj/"*.py "${aidyreloj_dir}/aidyreloj/"
+  sudo install -m 0644 "${ROOT}/packaging/aidyreloj/README.md" "${aidyreloj_dir}/README.md"
+  if [[ -f "${ROOT}/packaging/aidyreloj/aidyreloj.png" ]]; then
+    sudo install -D -m 0644 "${ROOT}/packaging/aidyreloj/aidyreloj.png" "${aidyreloj_dir}/aidyreloj.png"
+    sudo install -D -m 0644 "${ROOT}/packaging/aidyreloj/aidyreloj.png" /usr/share/pixmaps/aidyreloj.png
+  fi
+  sudo install -m 0755 "${ROOT}/packaging/aidyreloj/aidyreloj-wrapper" /usr/local/bin/aidyreloj
+  sudo install -m 0644 "${desktop_entry}" /usr/share/applications/aidyreloj.desktop
+  for icon_size in 16 24 32 48 64 128 256 512; do
+    if [[ -f "${ROOT}/packaging/aidyreloj/icons/aidyreloj-${icon_size}.png" ]]; then
+      sudo install -D -m 0644 \
+        "${ROOT}/packaging/aidyreloj/icons/aidyreloj-${icon_size}.png" \
+        "/usr/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidyreloj.png"
+    fi
+  done
+  install -d "${desktop_dir}" "${HOME}/.local/share/icons/hicolor"
+  install -m 0644 "${desktop_entry}" "${desktop_dir}/aidyreloj.desktop"
+  for icon_size in 16 24 32 48 64 128 256 512; do
+    if [[ -f "${ROOT}/packaging/aidyreloj/icons/aidyreloj-${icon_size}.png" ]]; then
+      install -D -m 0644 \
+        "${ROOT}/packaging/aidyreloj/icons/aidyreloj-${icon_size}.png" \
+        "${HOME}/.local/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidyreloj.png"
+    fi
+  done
+  refresh_icon_cache sudo /usr/share/icons/hicolor
+  refresh_icon_cache user "${HOME}/.local/share/icons/hicolor"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+    update-desktop-database "${desktop_dir}" >/dev/null 2>&1 || true
+  fi
+  if [[ "${PROFILE_REFRESH}" != 1 ]]; then
+    echo "Reloj instalado. Ábrelo desde el menú o pide por voz (Super+I): «pon un temporizador de cinco minutos»."
+  fi
+}
+install_aidyreloj
+
 install_aidypaint() {
   local aidypaint_dir=/opt/aidyc/aidypaint
   local desktop_dir="${HOME}/.local/share/applications"
@@ -1272,6 +1324,7 @@ exec-once = /usr/local/bin/aidycos-download-dir ensure
 exec-once = /usr/local/bin/aidycos-download-dir watch
 exec-once = /usr/local/bin/aidycos-aidyc-autostart
 exec-once = /usr/local/bin/aidycos-login-sound
+exec-once = /usr/local/bin/aidyreloj fondo
 EOF
   printf 'exec-once = %s\n' "${POLKIT_AGENT}" >>"${HYPR_AIDYCOS_CONF}"
 else
@@ -1349,6 +1402,7 @@ else
   grep -qF 'exec-once = /usr/local/bin/aidycos-download-dir watch' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qF 'exec-once = /usr/local/bin/aidycos-aidyc-autostart' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qF 'exec-once = /usr/local/bin/aidycos-login-sound' "${HYPR_AIDYCOS_CONF}" || missing=1
+  grep -qF 'exec-once = /usr/local/bin/aidyreloj fondo' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qE '^[[:space:]]*env[[:space:]]*=[[:space:]]*XDG_CURRENT_DESKTOP,' "${HYPR_AIDYCOS_CONF}" \
     || grep -qE '^[[:space:]]*env[[:space:]]*=[[:space:]]*XDG_CURRENT_DESKTOP,' "${HYPR_CONF}" 2>/dev/null \
     || missing=1
@@ -1449,6 +1503,10 @@ EOF
     fi
     if ! grep -qF 'exec-once = /usr/local/bin/aidycos-login-sound' "${HYPR_AIDYCOS_CONF}"; then
       printf 'exec-once = /usr/local/bin/aidycos-login-sound\n' >>"${HYPR_AIDYCOS_CONF}"
+    fi
+    # Reloj: alarms ring after login; exits at once when none is active.
+    if ! grep -qF 'exec-once = /usr/local/bin/aidyreloj fondo' "${HYPR_AIDYCOS_CONF}"; then
+      printf 'exec-once = /usr/local/bin/aidyreloj fondo\n' >>"${HYPR_AIDYCOS_CONF}"
     fi
   fi
 fi

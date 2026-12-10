@@ -1724,6 +1724,15 @@ VOICE_MATCH_NEW = (
     "            continue\n"
     "        for phrase in command.normalized_phrases:\n"
 )
+VOICE_CLOCK_ANCHOR = "    catalog = commands if commands is not None else build_voice_catalog()\n"
+VOICE_CLOCK_NEW = (
+    "    # AidyCOS: Reloj (cronómetro, temporizador, alarmas) con números hablados.\n"
+    "    from .aidycos_reloj import clock_voice_command\n"
+    "\n"
+    "    clock = clock_voice_command(cleaned)\n"
+    "    if clock is not None:\n"
+    "        return MatchResult(command=clock, phrase=cleaned, score=1.0, transcript=cleaned)\n"
+)
 VOICE_EXECUTE_ANCHOR = '        raise RuntimeError(f"Tipo de comando desconocido: {kind}")\n'
 VOICE_EXECUTE_NEW = (
     '        if kind == "system":  # AidyCOS: volumen, paneles, cerrar ventanas\n'
@@ -1738,16 +1747,15 @@ def install_voice_commands(root: Path) -> None:
     """Teach Super+I (Jugoo voice listen) the AidyCOS commands.
 
     Needs the control-center controller from install_bluetooth (open_*_panel).
+    Reloj commands («temporizador de cinco minutos») run ``aidyreloj``.
     """
     voz = root / "shell/servicios/voz"
     if not (voz / "phrases.py").is_file():
         print("Aviso: este Jugoo no tiene comandos de voz; se omiten los de AidyCOS.", flush=True)
         return
     overlay = Path(__file__).parent / "shell"
-    install_overlay_file(
-        overlay / "servicios/voz/aidycos_comandos.py",
-        voz / "aidycos_comandos.py",
-    )
+    for name in ("aidycos_comandos.py", "aidycos_reloj.py"):
+        install_overlay_file(overlay / "servicios/voz" / name, voz / name)
 
     phrases = voz / "phrases.py"
     if VOICE_CATALOG_NEW not in phrases.read_text(encoding="utf-8"):
@@ -1763,6 +1771,14 @@ def install_voice_commands(root: Path) -> None:
         VOICE_MATCH_NEW,
         "exigir «cierra» antes de cerrar aplicaciones por voz",
     )
+    match = voz / "match.py"
+    if VOICE_CLOCK_NEW not in match.read_text(encoding="utf-8"):
+        try_replace_once(
+            match,
+            VOICE_CLOCK_ANCHOR,
+            VOICE_CLOCK_NEW + VOICE_CLOCK_ANCHOR,
+            "entender temporizador, cronómetro y alarmas por voz",
+        )
     controller = root / "shell/controllers/voice_listen.py"
     if controller.is_file() and VOICE_EXECUTE_NEW not in controller.read_text(encoding="utf-8"):
         try_replace_once(
