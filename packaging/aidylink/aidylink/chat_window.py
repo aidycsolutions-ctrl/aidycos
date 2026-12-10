@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -22,8 +23,17 @@ from .chat_history import ChatHideStore, plan_message_batch
 from .clipboard_image import target_includes_image, uris_from_gnome_copied_files
 from .cloud import AidyChatBridge
 try:
-    from .calls import NativeCall
-except (ImportError, ValueError):  # GStreamer WebRTC is an optional desktop add-on.
+    from .calls import (
+        PHASE_ACTIVE,
+        PHASE_CONNECTING,
+        PHASE_IDLE,
+        PHASE_INCOMING,
+        PHASE_OUTGOING,
+        NativeCall,
+        has_camera,
+        missing_packages,
+    )
+except (ImportError, ValueError):  # GStreamer itself is missing.
     NativeCall = None  # type: ignore[assignment,misc]
 from .config import LinkConfig, load_config, save_config
 from .focus import clear_focused_chat, write_focused_chat
@@ -72,6 +82,16 @@ def _install_style() -> None:
         .link-send label {{ color: #ffffff; }}
         .link-status {{ color: #667781; padding: 8px; }}
         .link-sidebar entry {{ background: #ffffff; color: #111b21; caret-color: #111b21; }}
+        .link-call {{ background: #0b141a; padding: 10px 14px; }}
+        .link-call, .link-call label {{ color: #e9edef; }}
+        .link-call-title {{ font-size: 15px; font-weight: bold; }}
+        .link-call button {{ color: #e9edef; background: #233138; border: none; box-shadow: none; border-radius: 18px; padding: 6px 14px; }}
+        .link-call button:hover {{ background: #2a3942; }}
+        .link-call button.link-call-hangup {{ background: #ea0038; }}
+        .link-call button.link-call-accept {{ background: #00a884; }}
+        .link-call button.link-call-live {{ background: #00a884; }}
+        .link-call-video {{ background: #000000; }}
+        button.link-ptt-live {{ background: #00a884; color: #ffffff; }}
     """.encode())
     Gtk.StyleContext.add_provider_for_screen(
         Gdk.Screen.get_default(),
@@ -101,6 +121,11 @@ class AidyChatWindow(Gtk.Window):
         self._hide_store = ChatHideStore(data_dir() / "hidden-messages.json")
         self._inflight = 0
         self._load_gen = 0
+        # One message poll at a time. Each AidyChat request takes ~0.5 s (the
+        # server closes every connection), so a new tick used to supersede the
+        # load in flight and, on slow links, the chat never painted at all.
+        self._msg_loading = False
+        self._msg_reload = False
         # Conversations with messages the user has not seen yet (window was
         # not focused when they arrived) and mark-read calls in flight.
         self._unread_waiting: set[int] = set()
@@ -116,6 +141,8 @@ class AidyChatWindow(Gtk.Window):
                 on_status=self._call_status,
                 on_incoming=self._confirm_incoming,
                 on_finished=self._call_finished,
+                on_phase=self._call_phase,
+                on_video=self._call_video,
             )
             if NativeCall is not None
             else None
@@ -128,8 +155,13 @@ class AidyChatWindow(Gtk.Window):
         self.sidebar.set_size_request(280, -1)
         self.sidebar.get_style_context().add_class("link-sidebar")
         split.pack1(self.sidebar, False, False)
+        # The call panel lives above the conversation, outside of it, so a
+        # call (and its video) survives switching chats.
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        column.pack_start(self._build_call_panel(), False, False, 0)
         self.conversation = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        split.pack2(self.conversation, True, False)
+        column.pack_start(self.conversation, True, True, 0)
+        split.pack2(column, True, False)
         # Files dragged from AidyCExplorer (or any file manager) are sent to
         # the open conversation.
         self._enable_file_drop(self.conversation)
@@ -506,15 +538,15 @@ class AidyChatWindow(Gtk.Window):
         self.call_video.connect("clicked", lambda *_: self._start_call("video"))
         header.pack_start(self.call_video, False, False, 0)
         self.ptt_button = Gtk.Button(label="Intercomunicador")
-        self.ptt_button.set_tooltip_text("Mantén pulsado para hablar")
-        self.ptt_button.connect("pressed", self._ptt_pressed)
-        self.ptt_button.connect("released", self._ptt_released)
+        self.ptt_button.set_image(
+            Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic", Gtk.IconSize.BUTTON)
+        )
+        self.ptt_button.set_always_show_image(True)
+        self.ptt_button.set_tooltip_text(
+            "Intercomunicador: pulsa para conectar y mantén pulsado para hablar"
+        )
+        self._connect_ptt(self.ptt_button)
         header.pack_start(self.ptt_button, False, False, 0)
-        self.hangup_button = Gtk.Button.new_from_icon_name("call-stop-symbolic", Gtk.IconSize.BUTTON)
-        self.hangup_button.set_tooltip_text("Colgar")
-        self.hangup_button.connect("clicked", lambda *_: self.call_engine and self.call_engine.hangup())
-        self.hangup_button.set_sensitive(False)
-        header.pack_start(self.hangup_button, False, False, 0)
         clear_chat = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON)
         clear_chat.set_tooltip_text("Eliminar todos los mensajes")
         clear_chat.connect("clicked", lambda *_: self._clear_conversation())
@@ -562,6 +594,8 @@ class AidyChatWindow(Gtk.Window):
         composer.pack_start(send, False, False, 0)
         self.conversation.pack_start(composer, False, False, 0)
         self.conversation.show_all()
+        if self.call_engine is not None and self.call_engine.busy:
+            self._refresh_call_panel()  # the new header shows the call state
 
     def _load_messages(self, *, initial: bool = False) -> None:
         chat = self._active_chat
@@ -570,9 +604,15 @@ class AidyChatWindow(Gtk.Window):
         chat_id = int(chat.get("chat_id") or chat.get("id") or 0)
         if not chat_id:
             return
+        if not initial and self._msg_loading:
+            self._msg_reload = True  # run again once the current load lands
+            return
+        if initial:
+            self._load_gen += 1  # orphan loads of the previous conversation
+            self._msg_reload = False
         since_id = 0 if initial else self._last_id.get(chat_id, 0)
-        self._load_gen += 1
         gen = self._load_gen
+        self._msg_loading = True
         self._call(
             lambda: self.bridge.get_messages(chat_id, since_id=since_id),
             lambda data, error: self._messages_loaded(chat_id, data, error, initial, gen),
@@ -588,6 +628,10 @@ class AidyChatWindow(Gtk.Window):
     ) -> None:
         if gen != self._load_gen:
             return
+        self._msg_loading = False
+        if self._msg_reload:
+            self._msg_reload = False
+            GLib.timeout_add(150, lambda: self._load_messages() or GLib.SOURCE_REMOVE)
         if error:
             self.sidebar_status.set_text(f"No se pudieron cargar mensajes: {error}")
             return
@@ -830,25 +874,33 @@ class AidyChatWindow(Gtk.Window):
         def work() -> None:
             try:
                 local = cache if cache.is_file() and cache.stat().st_size > 0 else self.bridge.download_media(media_url, cache)
-                GLib.idle_add(self._show_image, local, label, bubble, filename or cache.name)
             except Exception as exc:
                 GLib.idle_add(label.set_text, f"No se pudo cargar la imagen: {exc}")
+                return
+            # Decoding a phone photo takes 100+ ms: never on the GTK thread.
+            try:
+                pixbuf: Any = _thumbnail_pixbuf(local)
+            except Exception as exc:
+                pixbuf = exc
+            GLib.idle_add(self._show_image, local, label, bubble, filename or cache.name, pixbuf)
 
-        threading.Thread(target=work, daemon=True, name="aidylink-image-download").start()
+        _IMAGE_POOL.submit(work)
 
-    def _show_image(self, path: Path, label: Gtk.Label, bubble: Gtk.Box, filename: str = "") -> bool:
+    def _show_image(
+        self,
+        path: Path,
+        label: Gtk.Label,
+        bubble: Gtk.Box,
+        filename: str = "",
+        pixbuf: Any = None,
+    ) -> bool:
+        if label.get_parent() is not bubble:
+            return GLib.SOURCE_REMOVE  # conversation was closed meanwhile
         try:
-            from gi.repository import GdkPixbuf
-
-            pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(path))
-            width, height = pixbuf.get_width(), pixbuf.get_height()
-            ratio = min(1.0, 360 / max(width, 1), 260 / max(height, 1))
-            if ratio < 1.0:
-                pixbuf = pixbuf.scale_simple(
-                    max(1, int(width * ratio)),
-                    max(1, int(height * ratio)),
-                    GdkPixbuf.InterpType.BILINEAR,
-                )
+            if isinstance(pixbuf, Exception):
+                raise pixbuf
+            if pixbuf is None:
+                pixbuf = _thumbnail_pixbuf(path)
             widget = Gtk.Image.new_from_pixbuf(pixbuf)
             # Gtk.Image does not receive clicks reliably — wrap in EventBox.
             hit = Gtk.EventBox()
@@ -1358,71 +1410,316 @@ class AidyChatWindow(Gtk.Window):
         except OSError as exc:
             self.sidebar_status.set_text(f"No se pudo grabar: {exc}")
 
-    def _start_call(self, kind: str) -> None:
+    # ------------------------------------------------------------------ calls
+    def _build_call_panel(self) -> Gtk.Widget:
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        panel.get_style_context().add_class("link-call")
+        panel.set_no_show_all(True)
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.call_title = Gtk.Label(label="", xalign=0)
+        self.call_title.get_style_context().add_class("link-call-title")
+        self.call_title.set_ellipsize(Pango.EllipsizeMode.END)
+        self.call_detail = Gtk.Label(label="", xalign=0)
+        self.call_detail.set_ellipsize(Pango.EllipsizeMode.END)
+        texts.pack_start(self.call_title, False, False, 0)
+        texts.pack_start(self.call_detail, False, False, 0)
+        top.pack_start(texts, True, True, 0)
+
+        def button(label: str, icon: str, css: str = "") -> Gtk.Button:
+            widget = Gtk.Button(label=label)
+            widget.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+            widget.set_always_show_image(True)
+            if css:
+                widget.get_style_context().add_class(css)
+            return widget
+
+        self.call_accept = button("Contestar", "call-start-symbolic", "link-call-accept")
+        self.call_accept.connect("clicked", lambda *_: self._answer_call(True))
+        self.call_decline = button("Rechazar", "call-stop-symbolic", "link-call-hangup")
+        self.call_decline.connect("clicked", lambda *_: self._answer_call(False))
+        self.call_talk = button("Mantén para hablar", "audio-input-microphone-symbolic")
+        self.call_talk.set_tooltip_text("Mantén pulsado (o la barra espaciadora) para hablar")
+        self._connect_ptt(self.call_talk)
+        self.call_mute = Gtk.ToggleButton(label="Silenciar")
+        self.call_mute.set_image(
+            Gtk.Image.new_from_icon_name("microphone-sensitivity-muted-symbolic", Gtk.IconSize.BUTTON)
+        )
+        self.call_mute.set_always_show_image(True)
+        self.call_mute.connect("toggled", self._on_mute_toggled)
+        self.call_end = button("Colgar", "call-stop-symbolic", "link-call-hangup")
+        self.call_end.connect("clicked", lambda *_: self.call_engine and self.call_engine.hangup())
+        for widget in (self.call_accept, self.call_decline, self.call_talk, self.call_mute, self.call_end):
+            top.pack_start(widget, False, False, 0)
+        panel.pack_start(top, False, False, 0)
+        top.show_all()
+
+        self.call_video_box = Gtk.Overlay()
+        self.call_video_box.get_style_context().add_class("link-call-video")
+        self.call_video_box.set_size_request(-1, 320)
+        self.call_video_box.set_no_show_all(True)
+        panel.pack_start(self.call_video_box, True, True, 0)
+        self.call_panel = panel
+        self._call_hide_gen = 0
+        self._call_timer = 0
+        self._ringtone: subprocess.Popen[bytes] | None = None
+        self._ptt_down = False
+        return panel
+
+    def _connect_ptt(self, widget: Gtk.Button) -> None:
+        # pressed/released are deprecated and miss keyboard activation; use the
+        # raw events so the microphone closes the moment the button is let go.
+        widget.connect("button-press-event", lambda _w, event: self._ptt_event(event, True))
+        widget.connect("button-release-event", lambda _w, event: self._ptt_event(event, False))
+        widget.connect("key-press-event", lambda _w, event: self._ptt_key(event, True))
+        widget.connect("key-release-event", lambda _w, event: self._ptt_key(event, False))
+
+    def _ptt_event(self, event: Gdk.EventButton, pressed: bool) -> bool:
+        if event.button != 1:
+            return False
+        if pressed and event.type != Gdk.EventType.BUTTON_PRESS:
+            return True  # ignore the synthetic double/triple click events
+        self._ptt(pressed)
+        return True
+
+    def _ptt_key(self, event: Gdk.EventKey, pressed: bool) -> bool:
+        if event.keyval not in (Gdk.KEY_space, Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            return False
+        if pressed and self._ptt_down:
+            return True  # key auto-repeat
+        self._ptt(pressed)
+        return True
+
+    def _ptt(self, pressed: bool) -> None:
+        engine = self.call_engine
+        if engine is None:
+            self._report_missing_call_support(video=False)
+            return
+        if not engine.busy:
+            if pressed:
+                self._start_call("audio", push_to_talk=True)
+            return
+        if engine.phase == PHASE_ACTIVE and engine.push_to_talk:
+            self._ptt_down = pressed
+            engine.talk(pressed)
+            self._refresh_call_panel()
+
+    def _start_call(self, kind: str, *, push_to_talk: bool = False) -> None:
         if not self._active_chat:
             return
-        if self.call_engine is None or not self.call_engine.available(video=kind == "video"):
-            self.sidebar_status.set_text("Instala los componentes GStreamer WebRTC para llamar")
+        video = kind == "video"
+        if self.call_engine is None:
+            self._report_missing_call_support(video=video)
+            return
+        missing = missing_packages(video)
+        if missing:
+            self._report_missing_call_support(video=video, missing=missing)
+            return
+        if self.call_engine.busy:
+            self.sidebar_status.set_text("Ya hay una llamada en curso")
             return
         chat_id = int(self._active_chat.get("chat_id") or 0)
-        self.call_engine.start(chat_id, kind)
-        self.hangup_button.set_sensitive(True)
+        if not chat_id:
+            return
+        name = str(self._active_chat.get("username") or "contacto")
+        try:
+            self.call_engine.start(chat_id, kind, push_to_talk=push_to_talk, peer_name=name)
+        except RuntimeError as exc:
+            self.sidebar_status.set_text(str(exc))
+            return
+        if video and not has_camera():
+            self.call_detail.set_text("No se encontró cámara: solo enviarás audio")
 
-    def _ptt_pressed(self, *_args: object) -> bool:
-        label = "Intercomunicador"
-        if self.call_engine is None:
-            self.sidebar_status.set_text("Las llamadas requieren GStreamer WebRTC")
-        elif self.call_engine.call is None:
-            if self._active_chat and self.call_engine.available():
-                chat_id = int(self._active_chat.get("chat_id") or 0)
-                self.call_engine.start(chat_id, "audio", push_to_talk=True)
-                self.hangup_button.set_sensitive(True)
-                label = "Conectando…"
-        else:
-            self.call_engine.set_muted(False)
-            label = "Transmitiendo…"
-        if hasattr(self, "ptt_button"):
-            self.ptt_button.set_label(label)
-        return True
+    def _report_missing_call_support(self, *, video: bool, missing: list[str] | None = None) -> None:
+        packages = missing or [
+            "gir1.2-gst-plugins-bad-1.0",
+            "gstreamer1.0-nice",
+            "gstreamer1.0-plugins-bad",
+            "gstreamer1.0-plugins-good",
+        ]
+        command = "sudo apt install " + " ".join(packages)
+        kind = "videollamadas" if video else "llamadas e intercomunicador"
+        self.sidebar_status.set_text(f"Faltan componentes para {kind}: {command}")
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=False,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.CLOSE,
+            text=f"Faltan componentes para {kind}",
+        )
+        dialog.format_secondary_text(
+            "AidyChat usa GStreamer WebRTC para el audio y el vídeo. "
+            "Instálalos en una terminal y vuelve a abrir AidyChat:\n\n" + command
+        )
+        dialog.get_message_area().foreach(
+            lambda child: child.set_selectable(True) if isinstance(child, Gtk.Label) else None
+        )
+        dialog.connect("response", lambda d, *_: d.destroy())
+        dialog.show_all()
 
-    def _ptt_released(self, *_args: object) -> bool:
-        if self.call_engine is not None and self.call_engine.call is not None:
-            self.call_engine.set_muted(True)
-        if hasattr(self, "ptt_button"):
-            self.ptt_button.set_label("Intercomunicador")
-        return True
+    def _answer_call(self, accept: bool) -> None:
+        self._stop_ringtone()
+        if self.call_engine is not None:
+            self.call_engine.answer(accept)
+
+    def _on_mute_toggled(self, button: Gtk.ToggleButton) -> None:
+        engine = self.call_engine
+        if engine is None or engine.push_to_talk:
+            return
+        engine.set_muted(button.get_active())
+        button.set_label("Activar micrófono" if button.get_active() else "Silenciar")
 
     def _call_status(self, text: str) -> None:
         self.sidebar_status.set_text(text)
+        if hasattr(self, "call_detail"):
+            self.call_detail.set_text(text)
 
-    def _confirm_incoming(self, call: dict[str, Any]) -> bool:
-        name = call.get("caller_name") or "Contacto"
-        kind = "videollamada" if call.get("call_type") == "video" else "llamada de voz"
+    def _call_phase(self, phase: str) -> None:
+        if phase != PHASE_INCOMING:
+            self._stop_ringtone()
+        if phase == PHASE_ACTIVE and not self._call_timer:
+            self._call_timer = GLib.timeout_add_seconds(1, self._call_tick)
+        self._refresh_call_panel()
+
+    def _call_tick(self) -> bool:
+        engine = self.call_engine
+        if engine is None or engine.phase != PHASE_ACTIVE:
+            self._call_timer = 0
+            return GLib.SOURCE_REMOVE
+        self._refresh_call_panel()
+        return GLib.SOURCE_CONTINUE
+
+    def _refresh_call_panel(self) -> None:
+        engine = self.call_engine
+        if engine is None or not hasattr(self, "call_panel"):
+            return
+        phase = engine.phase
+        busy = phase != PHASE_IDLE
+        ptt = engine.push_to_talk
+        kind = "Intercomunicador" if ptt else ("Videollamada" if engine.video else "Llamada")
+        if phase == PHASE_INCOMING:
+            title = f"{engine.peer_name} te está llamando"
+        elif phase == PHASE_OUTGOING:
+            title = f"{kind} · llamando a {engine.peer_name}…"
+        elif phase == PHASE_CONNECTING:
+            title = f"{kind} · conectando con {engine.peer_name}…"
+        elif phase == PHASE_ACTIVE:
+            elapsed = int(time.monotonic() - engine.started_at) if engine.started_at else 0
+            title = f"{kind} con {engine.peer_name} · {elapsed // 60:02d}:{elapsed % 60:02d}"
+        else:
+            title = self.call_title.get_text()
+        self.call_title.set_text(title)
+        self.call_accept.set_visible(phase == PHASE_INCOMING)
+        self.call_decline.set_visible(phase == PHASE_INCOMING)
+        self.call_end.set_visible(busy and phase != PHASE_INCOMING)
+        self.call_talk.set_visible(ptt and phase == PHASE_ACTIVE)
+        self.call_mute.set_visible(not ptt and phase in (PHASE_CONNECTING, PHASE_ACTIVE))
+        talking = ptt and not engine.muted and phase == PHASE_ACTIVE
+        style = self.call_talk.get_style_context()
+        if talking:
+            style.add_class("link-call-live")
+            self.call_talk.set_label("Hablando…")
+        else:
+            style.remove_class("link-call-live")
+            self.call_talk.set_label("Mantén para hablar")
+        if hasattr(self, "ptt_button") and self.ptt_button.get_parent() is not None:
+            ptt_style = self.ptt_button.get_style_context()
+            if talking:
+                ptt_style.add_class("link-ptt-live")
+                self.ptt_button.set_label("Hablando…")
+            else:
+                ptt_style.remove_class("link-ptt-live")
+                if ptt and phase == PHASE_ACTIVE:
+                    self.ptt_button.set_label("Mantén para hablar")
+                elif ptt and busy:
+                    self.ptt_button.set_label("Conectando…")
+                else:
+                    self.ptt_button.set_label("Intercomunicador")
+        if busy:
+            self._call_hide_gen += 1
+            self.call_panel.show()
+
+    def _call_video(self, kind: str, widget: Gtk.Widget) -> None:
+        box = self.call_video_box
+        if kind == "remote":
+            current = box.get_child()
+            if current is not None:
+                box.remove(current)
+            widget.set_hexpand(True)
+            widget.set_vexpand(True)
+            box.add(widget)
+        else:
+            widget.set_size_request(176, 132)
+            widget.set_halign(Gtk.Align.END)
+            widget.set_valign(Gtk.Align.END)
+            widget.set_margin_end(12)
+            widget.set_margin_bottom(12)
+            box.add_overlay(widget)
+        widget.show()
+        box.show()
+
+    def _clear_call_video(self) -> None:
+        box = self.call_video_box
+        for child in list(box.get_children()):
+            box.remove(child)
+        box.hide()
+
+    def _confirm_incoming(self, call: dict[str, Any]) -> None:
+        """Ring without blocking the window: the panel offers Contestar/Rechazar."""
         chat_id = int(call.get("chat_id") or 0)
-        chat = next(
-            (item for item in self._chats if int(item.get("chat_id") or 0) == chat_id),
-            {"chat_id": chat_id, "username": name},
-        )
-        self._active_chat = chat
-        self._build_conversation(chat)
-        self._load_messages(initial=True)
-        dialog = Gtk.MessageDialog(
-            transient_for=self,
-            modal=True,
-            message_type=Gtk.MessageType.QUESTION,
-            buttons=Gtk.ButtonsType.YES_NO,
-            text=f"{name} te está llamando",
-        )
-        dialog.format_secondary_text(f"¿Aceptar la {kind}?")
-        response = dialog.run()
-        dialog.destroy()
-        if hasattr(self, "hangup_button"):
-            self.hangup_button.set_sensitive(response == Gtk.ResponseType.YES)
-        return response == Gtk.ResponseType.YES
+        if chat_id and self._active_chat_id() != chat_id:
+            self.open_notification_target(f"cloud:{chat_id}")
+        self._refresh_call_panel()
+        kind = "videollamada" if call.get("call_type") == "video" else "llamada de voz"
+        self.call_detail.set_text(f"{kind.capitalize()} entrante")
+        self.set_urgency_hint(True)
+        self.present()
+        self._start_ringtone()
+
+    def _start_ringtone(self) -> None:
+        self._stop_ringtone()
+        sound = "/usr/share/sounds/freedesktop/stereo/phone-incoming-call.oga"
+        player = shutil_which("paplay") or shutil_which("pw-play")
+        if not player or not os.path.exists(sound):
+            return
+        # A short shell loop: the sound file lasts ~3 s; the call rings 45 s.
+        try:
+            self._ringtone = subprocess.Popen(
+                ["sh", "-c", f'for i in $(seq 15); do "{player}" "{sound}" || exit; done'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            self._ringtone = None
+
+    def _stop_ringtone(self) -> None:
+        ringtone, self._ringtone = getattr(self, "_ringtone", None), None
+        if ringtone is not None and ringtone.poll() is None:
+            try:
+                os.killpg(ringtone.pid, 15)
+            except OSError:
+                pass
 
     def _call_finished(self) -> bool:
-        if hasattr(self, "hangup_button"):
-            self.hangup_button.set_sensitive(False)
+        self._stop_ringtone()
+        self.set_urgency_hint(False)
+        self._ptt_down = False
+        self.call_mute.set_active(False)
+        self._clear_call_video()
+        self._refresh_call_panel()
+        self.call_title.set_text("Llamada finalizada")
+        for widget in (self.call_accept, self.call_decline, self.call_talk, self.call_mute, self.call_end):
+            widget.hide()
+        self._call_hide_gen += 1
+        gen = self._call_hide_gen
+
+        def hide() -> bool:
+            if gen == self._call_hide_gen and self.call_engine is not None and not self.call_engine.busy:
+                self.call_panel.hide()
+            return GLib.SOURCE_REMOVE
+
+        GLib.timeout_add_seconds(4, hide)
         return GLib.SOURCE_REMOVE
 
     def open_account_dialog(self) -> None:
@@ -1736,6 +2033,8 @@ class AidyChatWindow(Gtk.Window):
                 self._mark_read(chat_id)
         else:
             clear_focused_chat()
+            if getattr(self, "_ptt_down", False):
+                self._ptt(False)  # never leave the microphone open
 
     def _tick(self) -> bool:
         # Poll lightly; never block sends/loads with a global busy gate.
@@ -1744,9 +2043,13 @@ class AidyChatWindow(Gtk.Window):
         if self.is_active() and chat_id:
             # Lets the daemon skip notifications for the chat on screen.
             write_focused_chat(chat_id)
-        if self._active_chat and self._inflight < 3:
+        # Background windows poll half as often; a load already in flight is
+        # never duplicated (see _load_messages).
+        if self._active_chat and not self._msg_loading and (
+            self.is_active() or self._ticks % 2 == 0
+        ):
             self._load_messages()
-        if self._ticks % 5 == 0 and self._inflight < 3:
+        if self._ticks % 5 == 0 and self._inflight < 4:
             # Unread badges and new conversations from other contacts.
             self.refresh_chats()
         if self.call_engine is not None:
@@ -1757,7 +2060,8 @@ class AidyChatWindow(Gtk.Window):
         clear_focused_chat()
         if self._recorder:
             self._recorder.terminate()
-        if self.call_engine is not None and self.call_engine.call is not None:
+        if self.call_engine is not None:
+            self._stop_ringtone()
             self.call_engine.hangup()
 
 
@@ -1837,6 +2141,23 @@ def _capture_path(suffix: str) -> Path:
     if path.exists():
         path = folder / f"Captura-{stamp}-{os.getpid()}{suffix}"
     return path
+
+
+# Few workers: a chat full of photos used to start one download thread each.
+_IMAGE_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="aidylink-image")
+
+
+def _thumbnail_pixbuf(path: Path, max_width: int = 360, max_height: int = 260) -> Any:
+    """Decode ``path`` already scaled down (thread-safe, no GTK calls)."""
+    from gi.repository import GdkPixbuf
+
+    _fmt, width, height = GdkPixbuf.Pixbuf.get_file_info(str(path))
+    if width > max_width or height > max_height:
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), max_width, max_height, True)
+    else:
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(path))
+    # Phone photos carry their rotation in EXIF.
+    return pixbuf.apply_embedded_orientation() or pixbuf
 
 
 def shutil_which(program: str) -> str | None:

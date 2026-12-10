@@ -849,6 +849,13 @@ install_aidylink() {
   local user_desktop=""
   local service_dir="${config_home}/systemd/user"
   local wants_dir="${service_dir}/default.target.wants"
+  # Llamadas, videollamadas e intercomunicador: webrtcbin necesita los
+  # bindings GstWebRTC (gir1.2-gst-plugins-bad) y el transporte ICE de libnice
+  # (gstreamer1.0-nice); sin ellos AidyChat no puede llamar. gtk3 muestra el
+  # vídeo dentro de la ventana.
+  apt_install_missing gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
+    gir1.2-gst-plugins-bad-1.0 gstreamer1.0-nice gstreamer1.0-gtk3 \
+    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
   sudo install -d -m 0755 "${aidylink_dir}/aidylink" /usr/local/bin /usr/share/applications
   sudo install -m 0644 "${ROOT}/packaging/aidylink/aidylink/"*.py "${aidylink_dir}/aidylink/"
   sudo install -m 0644 "${ROOT}/packaging/aidylink/README.md" "${aidylink_dir}/README.md"

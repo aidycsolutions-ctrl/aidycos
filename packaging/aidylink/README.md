@@ -83,7 +83,23 @@ del servidor AidyChat (50 MB).
 Las llamadas usan WebRTC de GStreamer con ICE/STUN. Si la red bloquea la
 conexión directa, configura un relay TURN desde el botón de cuenta de la
 ventana. El servidor debe proporcionar credenciales TURN válidas. Para voz y
-vídeo, AidyC-OS instala los componentes GStreamer junto con la imagen.
+vídeo, AidyC-OS instala los componentes GStreamer junto con la imagen; los
+imprescindibles son `gir1.2-gst-plugins-bad-1.0` (bindings GstWebRTC) y
+`gstreamer1.0-nice` (ICE). Si faltan, AidyChat lo dice al pulsar llamar y
+muestra el comando `sudo apt install …` exacto.
+
+Durante una llamada aparece una franja sobre la conversación (sigue visible al
+cambiar de chat) con duración, **Silenciar** y **Colgar**; en videollamadas el
+vídeo remoto se ve dentro de la ventana con tu cámara en miniatura (la cámara
+se escala a 640×480 como máximo para no retrasar la imagen). Las llamadas
+entrantes suenan y ofrecen **Contestar**/**Rechazar** sin bloquear la ventana;
+si quien llama cuelga, el aviso desaparece solo.
+
+**Intercomunicador**: pulsa el botón para conectar con el contacto abierto;
+cuando la franja diga «Mantén para hablar», mantenlo pulsado (ratón o barra
+espaciadora) y suelta para cerrar el micrófono. El otro equipo también entra en
+modo intercomunicador con el micrófono cerrado. Si la ventana pierde el foco,
+el micrófono se cierra.
 
 ## Uso rápido
 

@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Llamadas, videollamadas e intercomunicador: GStreamer WebRTC necesita los
+# bindings GstWebRTC y el transporte ICE (libnice). Sin ellos no se puede llamar.
+call_packages=(gir1.2-gst-plugins-bad-1.0 gstreamer1.0-nice gstreamer1.0-gtk3
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad)
+missing_call_packages=()
+for package in "${call_packages[@]}"; do
+  if ! dpkg-query -W -f='${db:Status-Status}' "${package}" 2>/dev/null | grep -qx installed; then
+    missing_call_packages+=("${package}")
+  fi
+done
+if ((${#missing_call_packages[@]})); then
+  sudo apt-get install -y --no-install-recommends "${missing_call_packages[@]}" \
+    || echo "Aviso: no se instalaron ${missing_call_packages[*]}; las llamadas de AidyChat no funcionarán." >&2
+fi
 sudo install -d -m 0755 /opt/aidyc/aidylink/aidylink
 sudo install -m 0644 "$ROOT/packaging/aidylink/aidylink/"*.py /opt/aidyc/aidylink/aidylink/
 sudo install -m 0644 "$ROOT/packaging/aidylink/README.md" /opt/aidyc/aidylink/README.md
