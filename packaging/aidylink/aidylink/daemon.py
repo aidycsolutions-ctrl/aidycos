@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import signal
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -19,12 +20,23 @@ from .focus import focused_chat_id
 from .lan import LanTransport
 from .messages import LinkMessage
 from .mobile_gateway import MobileGateway
-from .notify import notify
+from .notify import (
+    notify,
+    notify_incoming_call,
+    start_ringtone,
+    stop_ringtone,
+    ui_instance_running,
+)
 from .pairing import PairingService
 from .paths import config_path, control_socket_path, data_dir, runtime_dir
 from .router import MessageRouter
 
 LOGGER = logging.getLogger(__name__)
+
+# Incoming AidyChat calls while the window is closed. A call rings ~45 s and
+# each request to PythonAnywhere takes ~0.5 s, so 3 s is responsive enough.
+CALL_POLL_SECONDS = 3.0
+_NOTIFIED_CALLS_KEPT = 200
 
 
 def _cloud_chat_id(from_id: str) -> int | None:
@@ -60,6 +72,99 @@ class AidylinkDaemon:
         self._mobile_fanout_task: asyncio.Task | None = None
         self._last_cloud_notify_key = ""
         self._config_mtime = self._read_config_mtime()
+        self._init_call_watch()
+
+    # ------------------------------------------------------ incoming calls
+    def _init_call_watch(self) -> None:
+        self._call_lock = threading.Lock()
+        self._notified_call_ids: list[int] = []
+        self._ringing_call_id = 0
+        self._ringtone: Any = None
+        self._call_task: asyncio.Task | None = None
+
+    def _poll_incoming_call(self) -> None:
+        """One background check for a ringing call (runs off the event loop).
+
+        The open AidyChat window polls calls itself and shows Contestar /
+        Rechazar, so the daemon only steps in while no window is running.
+        Each call id produces a single notification.
+        """
+        if not self.cloud.enabled or ui_instance_running():
+            self._stop_call_alert()
+            return
+        try:
+            call = self.cloud.incoming_call().get("call")
+        except RuntimeError as exc:
+            LOGGER.debug("incoming call poll: %s", exc)
+            return
+        if not isinstance(call, dict) or not call.get("id"):
+            self._stop_call_alert()
+            return
+        try:
+            call_id = int(call["id"])
+        except (TypeError, ValueError):
+            return
+        with self._call_lock:
+            if call_id == self._ringing_call_id:
+                return
+        self._stop_call_alert()
+        with self._call_lock:
+            if call_id in self._notified_call_ids:
+                return
+            self._notified_call_ids.append(call_id)
+            del self._notified_call_ids[:-_NOTIFIED_CALLS_KEPT]
+            self._ringing_call_id = call_id
+        try:
+            chat_id = int(call.get("chat_id") or 0)
+        except (TypeError, ValueError):
+            chat_id = 0
+        caller = str(call.get("caller_name") or "Contacto")
+        LOGGER.info("llamada entrante %s de %s (ventana cerrada)", call_id, caller)
+        notify_incoming_call(
+            caller,
+            video=call.get("call_type") == "video",
+            target=f"cloud:{chat_id}" if chat_id > 0 else "",
+            on_action=lambda action: self._on_call_action(call_id, action),
+        )
+        ringtone = start_ringtone()
+        with self._call_lock:
+            if self._ringing_call_id == call_id:
+                self._ringtone = ringtone
+                ringtone = None
+        stop_ringtone(ringtone)  # the call was answered meanwhile
+
+    def _on_call_action(self, call_id: int, action: str) -> None:
+        """Contestar / Rechazar from the notification (notify action thread)."""
+        with self._call_lock:
+            if self._ringing_call_id == call_id:
+                self._ringing_call_id = 0
+                ringtone, self._ringtone = self._ringtone, None
+            else:
+                ringtone = None
+        stop_ringtone(ringtone)
+        if action == "decline":
+            try:
+                self.cloud.hangup_call(call_id, "declined")
+            except RuntimeError as exc:
+                LOGGER.warning("no se pudo rechazar la llamada %s: %s", call_id, exc)
+        # "answer": notify opens AidyChat on the chat; its own call poll shows
+        # the ringing call with Contestar / Rechazar in the call panel.
+
+    def _stop_call_alert(self) -> None:
+        with self._call_lock:
+            self._ringing_call_id = 0
+            ringtone, self._ringtone = self._ringtone, None
+        stop_ringtone(ringtone)
+
+    async def _call_poll_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(self._poll_incoming_call)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception("incoming call poll: ciclo fallido, se reintenta")
+            await asyncio.sleep(CALL_POLL_SECONDS)
 
     async def _on_pair_ask(self, body: dict[str, Any], peer_host: str) -> dict[str, Any]:
         name = str(body.get("display_name") or peer_host or "PC")
@@ -369,6 +474,10 @@ class AidylinkDaemon:
             ),
             name="aidylink-cloud-poll",
         )
+        # Calls ring even with the AidyChat window closed.
+        self._call_task = asyncio.create_task(
+            self._call_poll_loop(), name="aidylink-call-poll"
+        )
 
         LOGGER.info(
             "AidyLink up as %s (%s) team=%s lan=%s",
@@ -384,6 +493,11 @@ class AidylinkDaemon:
         )
 
     async def stop(self) -> None:
+        call_task = getattr(self, "_call_task", None)
+        if call_task is not None:
+            call_task.cancel()
+            self._call_task = None
+        self._stop_call_alert()
         if self._control_server:
             self._control_server.close()
             await self._control_server.wait_closed()

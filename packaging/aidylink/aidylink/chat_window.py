@@ -216,6 +216,15 @@ class AidyChatWindow(Gtk.Window):
         self.connect("notify::is-active", self._on_active_changed)
         self.refresh_chats()
         GLib.timeout_add_seconds(2, self._tick)
+        if self.call_engine is not None:
+            # Opened from a "te está llamando" notification: show the ringing
+            # call right away rather than after the first tick.
+            GLib.idle_add(self._check_incoming_now)
+
+    def _check_incoming_now(self) -> bool:
+        if self.call_engine is not None:
+            self.call_engine.check_incoming()
+        return GLib.SOURCE_REMOVE
 
     def _show_empty_conversation(self) -> None:
         for child in self.conversation.get_children():

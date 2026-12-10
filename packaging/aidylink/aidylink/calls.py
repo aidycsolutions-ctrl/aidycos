@@ -493,12 +493,26 @@ class NativeCall:
         if sid != self._sid or not self.pc:
             return
         try:
-            offer = promise.get_reply().get_value("offer")
-            self.pc.emit("set-local-description", offer, Gst.Promise.new())
+            # Keep ``reply`` referenced: chaining get_reply().get_value() lets
+            # PyGObject free the structure and webrtcbin then receives a
+            # dangling description ("Not in the correct state … (null)").
+            reply = promise.get_reply()
+            offer = reply.get_value("offer")
+            self.pc.emit("set-local-description", offer, self._local_set_promise(sid))
             self._send_signal(sid, "offer", {"type": "offer", "sdp": offer.sdp.as_text()}, sdp=True)
         except Exception as exc:
             LOGGER.exception("create offer: %s", exc)
             self._status(sid, f"Falló la oferta de llamada: {exc}")
+
+    def _local_set_promise(self, sid: int) -> Gst.Promise:
+        def done(promise: Gst.Promise, *_args: object) -> None:
+            reply = promise.get_reply()
+            if reply is not None and reply.has_field("error"):
+                error = reply.get_value("error")
+                LOGGER.warning("set-local-description: %s", error)
+                self._status(sid, f"No se pudo preparar la llamada: {error}")
+
+        return Gst.Promise.new_with_change_func(done, None)
 
     def _on_ice(self, _pc: Gst.Element, mline: int, candidate: str, sid: int) -> None:
         if sid != self._sid or not candidate:
@@ -691,8 +705,12 @@ class NativeCall:
         if sid != self._sid or not self.pc:
             return
         try:
-            answer = promise.get_reply().get_value("answer")
-            self.pc.emit("set-local-description", answer, Gst.Promise.new())
+            # Keep ``reply`` referenced: chaining get_reply().get_value() lets
+            # PyGObject free the structure and webrtcbin then receives a
+            # dangling description ("Not in the correct state … (null)").
+            reply = promise.get_reply()
+            answer = reply.get_value("answer")
+            self.pc.emit("set-local-description", answer, self._local_set_promise(sid))
             self._send_signal(sid, "answer", {"type": "answer", "sdp": answer.sdp.as_text()}, sdp=True)
         except Exception as exc:
             LOGGER.exception("create answer: %s", exc)

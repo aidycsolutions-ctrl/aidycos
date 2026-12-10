@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 from .paths import runtime_dir
 
@@ -190,7 +191,9 @@ class UiRaiseServer:
                     except OSError:
                         data = b""
                     request = data.decode("utf-8", errors="replace").strip()
-                    if request == "raise":
+                    if request == "ping":
+                        pass  # liveness probe from the daemon: just ACK
+                    elif request == "raise":
                         self._request_raise()
                     elif request.startswith("open "):
                         self._request_raise(request[5:].strip())
@@ -226,6 +229,144 @@ class UiRaiseServer:
             GLib.idle_add(_present)
         except Exception:
             LOGGER.debug("GLib raise failed", exc_info=True)
+
+
+def ui_instance_running() -> bool:
+    """True when an AidyChat window owns the raise socket and answers.
+
+    The daemon uses it to leave incoming calls to the open window, which polls
+    them itself. A stale socket file (window crashed) refuses the connection.
+    """
+    sock_path = ui_raise_socket_path()
+    if not sock_path.exists():
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.6)
+            sock.connect(str(sock_path))
+            sock.sendall(b"ping\n")
+            reply = sock.recv(16)
+    except OSError:
+        return False
+    return reply.startswith(b"ok")
+
+
+RINGTONE_SOUND = "/usr/share/sounds/freedesktop/stereo/phone-incoming-call.oga"
+
+
+def start_ringtone() -> subprocess.Popen[bytes] | None:
+    """Loop the phone ringtone (~45 s, as long as a call rings)."""
+    player = shutil.which("paplay") or shutil.which("pw-play")
+    if not player or not os.path.exists(RINGTONE_SOUND):
+        return None
+    try:
+        return subprocess.Popen(
+            ["sh", "-c", f'for i in $(seq 15); do "{player}" "{RINGTONE_SOUND}" || exit; done'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+
+
+def stop_ringtone(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, 15)
+    except OSError:
+        pass
+
+
+def notify_incoming_call(
+    caller_name: str,
+    *,
+    video: bool,
+    target: str,
+    on_action: Callable[[str], None] | None = None,
+    expire_ms: int = 60000,
+) -> bool:
+    """Show "<caller> te está llamando" with Contestar / Rechazar.
+
+    ``on_action`` receives ``"answer"`` or ``"decline"`` (from the action
+    thread). Contestar then opens AidyChat on ``target``; the window's own
+    call poll shows the ringing call in its panel.
+    """
+    binary = shutil.which("notify-send")
+    title = f"{caller_name or 'Contacto'} te está llamando"[:80]
+    body = "Videollamada entrante" if video else "Llamada de voz entrante"
+    if not binary:
+        LOGGER.info("notify(call): %s — %s", title, body)
+        return False
+    cmd = [
+        binary,
+        "-a",
+        "AidyChat",
+        "-u",
+        "critical",
+        "-i",
+        "aidychat",
+        "-h",
+        "string:desktop-entry:aidychat",
+        "-h",
+        "string:category:call.incoming",
+        # A call rings ~45 s; don't leave a stale "Contestar" lying around.
+        "-t",
+        str(int(expire_ms)),
+        "-A",
+        "default=Contestar",
+        "-A",
+        "answer=Contestar",
+        "-A",
+        "decline=Rechazar",
+        title,
+        body,
+    ]
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        LOGGER.debug("could not show call notification", exc_info=True)
+        return False
+    threading.Thread(
+        target=_call_action,
+        args=(proc, target, on_action),
+        daemon=True,
+        name="aidychat-call-action",
+    ).start()
+    return True
+
+
+def _call_action(
+    proc: subprocess.Popen[bytes],
+    target: str,
+    on_action: Callable[[str], None] | None,
+) -> None:
+    try:
+        raw = proc.communicate(timeout=3600)[0] or b""
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return
+    action = raw.decode("utf-8", errors="replace").strip()
+    if action in {"default", "answer"}:
+        action = "answer"
+    elif action != "decline":
+        return
+    if on_action is not None:
+        try:
+            on_action(action)
+        except Exception:
+            LOGGER.debug("call action callback failed", exc_info=True)
+    if action == "answer":
+        raise_or_open_ui(target)
 
 
 def _raise_existing_ui(target: str = "") -> bool:
