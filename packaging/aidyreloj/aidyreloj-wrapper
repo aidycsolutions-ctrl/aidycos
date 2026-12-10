@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+if [ -d /opt/aidyc/aidyreloj ]; then
+  ROOT=/opt/aidyc/aidyreloj
+elif [ -d "${HOME}/.local/share/aidyreloj" ]; then
+  ROOT="${HOME}/.local/share/aidyreloj"
+else
+  echo "Reloj no está instalado." >&2
+  exit 1
+fi
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m aidyreloj "$@"

@@ -270,5 +270,156 @@ class CanvasModelTests(unittest.TestCase):
             self.assertGreater(path.stat().st_size, 0)
 
 
+
+class GuidedDrawingTests(unittest.TestCase):
+    """«Aprende a dibujar»: plantillas figura a figura."""
+
+    @staticmethod
+    def _drag(model: CanvasModel, box: tuple[float, float, float, float], jitter: float = 0.0) -> None:
+        x0, y0, x1, y1 = box
+        model.begin_stroke(x0 + jitter, y0 - jitter)
+        model.continue_stroke(x1, y1)
+        model.end_stroke(x1 - jitter, y1 + jitter)
+
+    def test_templates_are_well_formed(self) -> None:
+        from aidypaint.guide import GUIDE_TEMPLATES, GUIDE_TOOLS
+
+        keys = [tpl.key for tpl in GUIDE_TEMPLATES]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertTrue({"casa", "carro", "silla"} <= set(keys))
+        for tpl in GUIDE_TEMPLATES:
+            self.assertGreaterEqual(len(tpl.steps), 3, tpl.key)
+            for step in tpl.steps:
+                self.assertIn(step.tool, GUIDE_TOOLS, (tpl.key, step.name))
+                Tool(step.tool)  # every guide tool exists in the toolbox
+                for value, limit in ((step.x0, tpl.width), (step.x1, tpl.width), (step.y0, tpl.height), (step.y1, tpl.height)):
+                    self.assertGreaterEqual(value, 0, (tpl.key, step.name))
+                    self.assertLessEqual(value, limit, (tpl.key, step.name))
+                if not step.is_line:
+                    self.assertLess(step.x0, step.x1, (tpl.key, step.name))
+                    self.assertLess(step.y0, step.y1, (tpl.key, step.name))
+                self.assertEqual(PaintColor.from_hex(step.color).to_hex(), step.color.upper())
+
+    def test_every_template_can_be_completed_by_dragging(self) -> None:
+        from aidypaint.guide import GUIDE_TEMPLATES
+
+        for tpl in GUIDE_TEMPLATES:
+            model = CanvasModel(width=400, height=300)
+            guide = model.start_guide(tpl)
+            while not guide.finished:
+                step = guide.current
+                assert step is not None
+                self.assertEqual(model.tool, step.tool)
+                before = guide.index
+                self._drag(model, guide.to_canvas(step), jitter=3.0)
+                self.assertEqual(guide.index, before + 1, (tpl.key, step.name))
+            self.assertEqual(model.tool, Tool.FILL)
+            self.assertFalse(model.guide_active())
+            self.assertEqual(guide.mood, "done")
+
+    def test_house_first_piece_paints_wall_color(self) -> None:
+        from aidypaint.guide import TEMPLATES_BY_KEY
+
+        model = CanvasModel(width=200, height=200)
+        guide = model.start_guide(TEMPLATES_BY_KEY["casa"])
+        x0, y0, x1, y1 = guide.to_canvas(guide.current)
+        self._drag(model, (x0, y0, x1, y1))
+        r, g, b, _a = _read_pixel(model.surface, int((x0 + x1) / 2), int((y0 + y1) / 2))
+        self.assertEqual("#{:02X}{:02X}{:02X}".format(r, g, b), "#FFC90E")
+
+    def test_coloring_book_mode_leaves_inside_white(self) -> None:
+        from aidypaint.guide import TEMPLATES_BY_KEY
+
+        model = CanvasModel(width=200, height=200)
+        guide = model.start_guide(TEMPLATES_BY_KEY["casa"], colored=False)
+        x0, y0, x1, y1 = guide.to_canvas(guide.current)
+        self._drag(model, (x0, y0, x1, y1))
+        self.assertEqual(guide.index, 1)
+        self.assertEqual(_read_pixel(model.surface, int((x0 + x1) / 2), int((y0 + y1) / 2)), (255, 255, 255, 255))
+        self.assertNotEqual(_read_pixel(model.surface, int(x0), int((y0 + y1) / 2)), (255, 255, 255, 255))
+
+    def test_far_drag_is_rejected_without_drawing(self) -> None:
+        from aidypaint.guide import TEMPLATES_BY_KEY
+
+        model = CanvasModel(width=200, height=200)
+        guide = model.start_guide(TEMPLATES_BY_KEY["casa"])
+        undo_depth = len(model._undo)
+        model.begin_stroke(2, 2)
+        model.end_stroke(30, 30)
+        self.assertEqual(guide.index, 0)
+        self.assertEqual(guide.mood, "retry")
+        self.assertEqual(len(model._undo), undo_depth)
+        self.assertEqual(_read_pixel(model.surface, 15, 15), (255, 255, 255, 255))
+
+        model.begin_stroke(100, 100)
+        model.end_stroke(101, 101)  # a click, not a drag
+        self.assertEqual(guide.index, 0)
+        self.assertIn("arrastra", guide.feedback)
+
+    def test_undo_redo_and_back_follow_the_steps(self) -> None:
+        from aidypaint.guide import TEMPLATES_BY_KEY
+
+        model = CanvasModel(width=200, height=200)
+        guide = model.start_guide(TEMPLATES_BY_KEY["carro"])
+        self._drag(model, guide.to_canvas(guide.current))
+        self._drag(model, guide.to_canvas(guide.current))
+        self.assertEqual(guide.index, 2)
+
+        model.undo()
+        self.assertEqual(guide.index, 1)
+        self.assertEqual(model.tool, guide.current.tool)
+        model.redo()
+        self.assertEqual(guide.index, 2)
+
+        self.assertTrue(model.guide_back())
+        self.assertEqual(guide.index, 1)
+        self.assertTrue(model.can_redo())  # the piece was undone, not just skipped
+
+    def test_help_skip_and_magnet(self) -> None:
+        from aidypaint.guide import TEMPLATES_BY_KEY
+
+        model = CanvasModel(width=200, height=200)
+        guide = model.start_guide(TEMPLATES_BY_KEY["silla"])
+        self.assertTrue(model.guide_draw_for_me())
+        self.assertEqual(guide.index, 1)
+        self.assertTrue(model.guide_skip())
+        self.assertEqual(guide.index, 2)
+
+        # Magnet on: a sloppy drag lands exactly on the target.
+        x0, y0, x1, y1 = guide.to_canvas(guide.current)
+        model.begin_stroke(x0 + 6, y0 + 6)
+        model.end_stroke(x1 - 6, y1 - 6)
+        self.assertEqual(guide.index, 3)
+        self.assertNotEqual(_read_pixel(model.surface, int(x0) + 2, int((y0 + y1) / 2)), (255, 255, 255, 255))
+
+    def test_snap_is_off_while_guiding(self) -> None:
+        from aidypaint.guide import TEMPLATES_BY_KEY
+
+        model = CanvasModel(width=200, height=200)
+        model.show_grid = True
+        model.grid_size = 20
+        self.assertTrue(model.snap_enabled())
+        model.start_guide(TEMPLATES_BY_KEY["arbol"])
+        self.assertFalse(model.snap_enabled())
+        model.stop_guide()
+        self.assertTrue(model.snap_enabled())
+
+    def test_preview_and_overlay_render(self) -> None:
+        import cairo
+
+        from aidypaint.canvas import render_guide_preview
+        from aidypaint.guide import GUIDE_TEMPLATES
+
+        for tpl in GUIDE_TEMPLATES:
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 120, 110)
+            render_guide_preview(cairo.Context(surface), tpl, 120, 110, current=1)
+        model = CanvasModel(width=200, height=200)
+        model.start_guide(GUIDE_TEMPLATES[0])
+        model.guide.pulse = 0.7
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 200, 200)
+        model.paint_to_context(cairo.Context(surface))
+        self.assertNotEqual(_read_pixel(surface, 1, 1)[3], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

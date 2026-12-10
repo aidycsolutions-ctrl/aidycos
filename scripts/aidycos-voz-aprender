@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Enseña a la voz de Jugoo (Super+I) cómo suena «abre <app>» con tu voz.
+
+Vosk solo escribe palabras de su diccionario español, así que «abre AidyC»
+puede llegar como «habrá sí». Este comando graba la frase, guarda lo que Vosk
+entendió y desde entonces esa frase abre la app.
+
+    aidycos-voz-aprender aidyc                    graba «abre AidyC» (4 s)
+    aidycos-voz-aprender aidyc --frase "sí hay bici"   sin grabar (lo que mostró la notificación)
+    aidycos-voz-aprender --listar
+    aidycos-voz-aprender --olvidar "habrá sí"
+
+Las frases quedan en ~/.config/aidycos/voz-alias.json. Conviene grabar 2 o 3
+veces la misma app: Vosk no siempre escribe lo mismo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def jugoo_dir() -> Path:
+    for candidate in (
+        os.environ.get("JUGOO_DIR", ""),
+        "/opt/aidyc/jugoo",
+        str(Path.home() / ".local/share/aidycos/jugoo"),
+    ):
+        if candidate and (Path(candidate) / "shell/servicios/voz/aidycos_comandos.py").is_file():
+            return Path(candidate)
+    raise SystemExit("No encuentro Jugoo con los comandos de voz de AidyCOS. Actualiza AidyCOS.")
+
+
+def find_app(apps, wanted: str):
+    key = wanted.strip().casefold()
+    for app in apps:
+        if app.id.casefold() == key:
+            return app
+    named = [app for app in apps if app.name.casefold() == key]
+    if len(named) == 1:
+        return named[0]
+    partial = [app for app in apps if key in app.id.casefold() or key in app.name.casefold()]
+    if len(partial) == 1:
+        return partial[0]
+    if partial:
+        options = ", ".join(f"{app.id} ({app.name})" for app in partial)
+        raise SystemExit(f"«{wanted}» coincide con varias apps: {options}. Usa el id exacto.")
+    raise SystemExit(f"No encuentro la app «{wanted}». Mira los ids con: ls ~/.local/share/applications")
+
+
+def record_phrase(app_name: str, seconds: float) -> str:
+    from shell.servicios.voz.record import record_microphone
+    from shell.servicios.voz.stt import transcribe_wav
+
+    print(f"Cuando veas «Habla», di: «abre {app_name}» (tienes {seconds:.0f} segundos).")
+    for count in (3, 2, 1):
+        print(f"  {count}…", flush=True)
+        time.sleep(0.7)
+    print("  Habla", flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = Path(tmp) / "aprender.wav"
+        record_microphone(wav, seconds=seconds)
+        return str(transcribe_wav(wav) or "").strip()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Enseña frases de voz para abrir apps.")
+    parser.add_argument("app", nargs="?", help="id o nombre de la app (aidyc, aidychat, AidyShip…)")
+    parser.add_argument("--frase", help="guardar esta frase sin grabar")
+    parser.add_argument("--segundos", type=float, default=4.0)
+    parser.add_argument("--listar", action="store_true", help="mostrar las frases aprendidas")
+    parser.add_argument("--olvidar", metavar="FRASE", help="borrar una frase aprendida")
+    args = parser.parse_args()
+
+    root = jugoo_dir()
+    sys.path.insert(0, str(root))
+    from shell.servicios.voz import aidycos_comandos as voz
+
+    if not hasattr(voz, "save_learned_alias"):
+        raise SystemExit(
+            f"La barra en {root} tiene una versión anterior de los comandos de voz.\n"
+            "Actualiza AidyCOS o, desde el repositorio, ejecuta:\n"
+            f"  sudo python3 packaging/jugoo-overlay/install.py {root}"
+        )
+    from shell.servicios.voz.match import match_transcript
+    from shell.servicios.voz.normalize import normalize_voice_text
+    from shell.servicios.voz.phrases import build_voice_catalog
+
+    if args.listar:
+        aliases = voz.load_learned_aliases()
+        if not aliases:
+            print("Todavía no hay frases aprendidas.")
+        for heard, app_id in sorted(aliases.items(), key=lambda item: (item[1], item[0])):
+            print(f"  «{heard}» → {app_id}")
+        return 0
+    if args.olvidar:
+        if voz.forget_learned_alias(args.olvidar):
+            print(f"Olvidada: «{normalize_voice_text(args.olvidar)}».")
+            return 0
+        print(f"No había ninguna frase «{args.olvidar}».", file=sys.stderr)
+        return 1
+    if not args.app:
+        parser.error("indica la app, por ejemplo: aidycos-voz-aprender aidyc")
+
+    app = find_app(voz.scan_installed_apps(), args.app)
+    try:
+        heard = args.frase if args.frase is not None else record_phrase(app.name, args.segundos)
+    except Exception as error:  # noqa: BLE001 - mic or Vosk problems
+        print(f"No pude escuchar: {error}", file=sys.stderr)
+        return 1
+    phrase = normalize_voice_text(heard)
+    if not phrase:
+        print("No entendí nada. Prueba más cerca del micrófono.", file=sys.stderr)
+        return 1
+
+    current = match_transcript(phrase, build_voice_catalog())
+    if current is not None and current.command.target == app.id:
+        print(f"Escuché «{phrase}»: ya abre {app.name}, no hace falta guardarla.")
+        return 0
+    if current is not None and current.score >= 1.0:
+        print(
+            f"Escuché «{phrase}», pero esa frase ya es «{current.command.confirm}». "
+            "No la guardo para no romperla; prueba otra vez.",
+            file=sys.stderr,
+        )
+        return 1
+    voz.save_learned_alias(phrase, app.id)
+    print(f"Escuché «{phrase}». Guardado: desde ahora abre {app.name}.")
+    print("Pulsa Super+I y dilo igual. Si a veces falla, vuelve a ejecutar este comando.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1683,6 +1683,114 @@ def install_bluetooth(root: Path) -> None:
         style.write_text(style_text.rstrip() + connected_css, encoding="utf-8")
 
 
+VOICE_ACTIONS_ANCHOR = (
+    "    ShellAction(\n"
+    '        "notifications",\n'
+    '        "Toggle notifications history panel",\n'
+    '        legacy_flags=("--toggle-notifications",),\n'
+    "    ),\n"
+)
+VOICE_ACTIONS_NEW = (
+    "    ShellAction(\n"
+    '        "wifi",\n'
+    '        "Toggle the Wi-Fi networks panel (AidyCOS)",\n'
+    "    ),\n"
+    "    ShellAction(\n"
+    '        "bluetooth",\n'
+    '        "Toggle the Bluetooth devices panel (AidyCOS)",\n'
+    "    ),\n"
+)
+VOICE_HANDLERS_ANCHOR = '        "notifications": lambda: shell.toggle_notifications(),\n'
+VOICE_HANDLERS_NEW = (
+    '        "wifi": lambda: shell.control_center_controller.toggle_network_panel(),\n'
+    '        "bluetooth": lambda: shell.control_center_controller.toggle_bluetooth_panel(),\n'
+)
+VOICE_CATALOG_ANCHOR = "    ordered: list[VoiceCommand] = list(builtin_voice_commands())\n"
+VOICE_CATALOG_NEW = (
+    "    # AidyCOS: installed apps, Wi-Fi/Bluetooth panels, volume, closing windows.\n"
+    "    from .aidycos_comandos import aidycos_voice_commands_safe\n"
+    "\n"
+    "    ordered.extend(aidycos_voice_commands_safe())\n"
+)
+VOICE_MATCH_ANCHOR = (
+    "    for command in catalog:\n"
+    "        for phrase in command.normalized_phrases:\n"
+)
+VOICE_MATCH_NEW = (
+    "    from .aidycos_comandos import command_allowed  # AidyCOS\n"
+    "\n"
+    "    for command in catalog:\n"
+    "        if not command_allowed(command, cleaned):\n"
+    "            continue\n"
+    "        for phrase in command.normalized_phrases:\n"
+)
+VOICE_EXECUTE_ANCHOR = '        raise RuntimeError(f"Tipo de comando desconocido: {kind}")\n'
+VOICE_EXECUTE_NEW = (
+    '        if kind == "system":  # AidyCOS: volumen, paneles, cerrar ventanas\n'
+    "            from ..servicios.voz.aidycos_comandos import run_system_voice_command\n"
+    "\n"
+    "            run_system_voice_command(target, self._shell)\n"
+    "            return\n"
+)
+
+
+def install_voice_commands(root: Path) -> None:
+    """Teach Super+I (Jugoo voice listen) the AidyCOS commands.
+
+    Needs the control-center controller from install_bluetooth (open_*_panel).
+    """
+    voz = root / "shell/servicios/voz"
+    if not (voz / "phrases.py").is_file():
+        print("Aviso: este Jugoo no tiene comandos de voz; se omiten los de AidyCOS.", flush=True)
+        return
+    overlay = Path(__file__).parent / "shell"
+    install_overlay_file(
+        overlay / "servicios/voz/aidycos_comandos.py",
+        voz / "aidycos_comandos.py",
+    )
+
+    phrases = voz / "phrases.py"
+    if VOICE_CATALOG_NEW not in phrases.read_text(encoding="utf-8"):
+        try_replace_once(
+            phrases,
+            VOICE_CATALOG_ANCHOR,
+            VOICE_CATALOG_ANCHOR + VOICE_CATALOG_NEW,
+            "añadir comandos de voz AidyCOS al catálogo",
+        )
+    try_replace_once(
+        voz / "match.py",
+        VOICE_MATCH_ANCHOR,
+        VOICE_MATCH_NEW,
+        "exigir «cierra» antes de cerrar aplicaciones por voz",
+    )
+    controller = root / "shell/controllers/voice_listen.py"
+    if controller.is_file() and VOICE_EXECUTE_NEW not in controller.read_text(encoding="utf-8"):
+        try_replace_once(
+            controller,
+            VOICE_EXECUTE_ANCHOR,
+            VOICE_EXECUTE_NEW + VOICE_EXECUTE_ANCHOR,
+            "ejecutar comandos de voz del sistema",
+        )
+
+    actions = root / "shell/actions.py"
+    if actions.is_file():
+        actions_text = actions.read_text(encoding="utf-8")
+        if VOICE_ACTIONS_NEW not in actions_text:
+            try_replace_once(
+                actions,
+                VOICE_ACTIONS_ANCHOR,
+                VOICE_ACTIONS_ANCHOR + VOICE_ACTIONS_NEW,
+                "acciones wifi y bluetooth",
+            )
+        if VOICE_HANDLERS_NEW not in actions.read_text(encoding="utf-8"):
+            try_replace_once(
+                actions,
+                VOICE_HANDLERS_ANCHOR,
+                VOICE_HANDLERS_ANCHOR + VOICE_HANDLERS_NEW,
+                "conectar acciones wifi y bluetooth",
+            )
+
+
 def install_printers(root: Path) -> None:
     """Add Configuraciones → Impresoras (CUPS list + system-config-printer)."""
     overlay = Path(__file__).parent / "shell"
@@ -3024,6 +3132,7 @@ def main() -> None:
     install_battery(root)
     install_network_wifi(root)
     install_bluetooth(root)
+    install_voice_commands(root)
     install_printers(root)
     install_native_workspace_dispatch(root)
     install_native_window_focus(root)

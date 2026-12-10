@@ -1,0 +1,60 @@
+#!/bin/sh
+# Prepara el reconocimiento de voz de Jugoo (Super+I) para el usuario actual:
+# Vosk en un entorno Python propio y el modelo español pequeño (~40 MB).
+# Sin internet no hace nada destructivo; se puede volver a ejecutar.
+#
+#   aidycos-voice-setup          instala lo que falte
+#   aidycos-voice-setup --check  solo dice si la voz está lista (código 0/1)
+set -eu
+
+DATA="${XDG_DATA_HOME:-${HOME}/.local/share}/waybar-shell"
+VENV="${DATA}/voice-venv"
+MODEL_DIR="${DATA}/vosk/model-es"
+MODEL_NAME=vosk-model-small-es-0.42
+MODEL_URL="https://alphacephei.com/vosk/models/${MODEL_NAME}.zip"
+
+vosk_ready() {
+  [ -x "${VENV}/bin/python" ] && "${VENV}/bin/python" -c "import vosk" >/dev/null 2>&1
+}
+
+model_ready() {
+  [ -f "${MODEL_DIR}/am/final.mdl" ] || [ -d "${MODEL_DIR}/am" ]
+}
+
+if [ "${1:-}" = "--check" ]; then
+  if vosk_ready && model_ready; then
+    echo "Voz lista: ${VENV} y ${MODEL_DIR}"
+    exit 0
+  fi
+  vosk_ready || echo "Falta Vosk en ${VENV}"
+  model_ready || echo "Falta el modelo en ${MODEL_DIR}"
+  exit 1
+fi
+
+if vosk_ready; then
+  echo "Vosk ya está instalado en ${VENV}."
+else
+  echo "Instalando Vosk en ${VENV}…"
+  # Debian marks the system Python as externally managed: keep Vosk in its own
+  # venv; Jugoo's stt.py adds voice-venv/lib/*/site-packages to sys.path.
+  python3 -m venv "${VENV}"
+  "${VENV}/bin/pip" install -q --disable-pip-version-check vosk
+fi
+
+if model_ready; then
+  echo "El modelo de español ya está en ${MODEL_DIR}."
+else
+  echo "Descargando el modelo de español (${MODEL_NAME})…"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "${tmp}"' EXIT
+  curl -fL --retry 2 -o "${tmp}/model.zip" "${MODEL_URL}"
+  python3 -m zipfile -e "${tmp}/model.zip" "${tmp}"
+  mkdir -p "${DATA}/vosk"
+  rm -rf "${MODEL_DIR}"
+  mv "${tmp}/${MODEL_NAME}" "${MODEL_DIR}"
+fi
+
+if ! command -v pw-record >/dev/null 2>&1 && ! command -v arecord >/dev/null 2>&1; then
+  echo "Aviso: falta un grabador (pipewire-bin trae pw-record)." >&2
+fi
+echo "Voz lista. Pulsa Super+I y di un comando, por ejemplo «sube el volumen»."

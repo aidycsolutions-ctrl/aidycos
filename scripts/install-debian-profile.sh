@@ -565,6 +565,14 @@ install_jugoo() {
 }
 install_jugoo
 
+# Voz de Jugoo (Super+I): Vosk + modelo español en ~/.local/share/waybar-shell.
+# No es esencial para el escritorio: sin red, el perfil sigue y se avisa.
+sudo install -m 0755 "${ROOT}/scripts/aidycos-voice-setup" /usr/local/bin/aidycos-voice-setup
+sudo install -m 0755 "${ROOT}/scripts/aidycos-voz-aprender" /usr/local/bin/aidycos-voz-aprender
+if ! "${ROOT}/scripts/aidycos-voice-setup"; then
+  echo "Aviso: la voz (Super+I) no quedó lista; ejecuta aidycos-voice-setup con internet." >&2
+fi
+
 # Separate AidyC updater: the dock icon opens an installed copy, so updates
 # need an explicit launcher that checks GitHub and compares Debian versions.
 sudo install -m 0755 "${ROOT}/scripts/aidyc-update" /usr/local/bin/aidyc-update

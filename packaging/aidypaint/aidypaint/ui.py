@@ -10,10 +10,13 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, Gtk, Pango  # noqa: E402
+import math  # noqa: E402
+
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
 from .branding import apply_branding, load_logo_pixbuf
-from .canvas import PALETTE, TEXT_FONT_CSS, CanvasModel, PaintColor, Tool
+from .canvas import PALETTE, TEXT_FONT_CSS, CanvasModel, PaintColor, Tool, render_guide_preview
+from .guide import GUIDE_TEMPLATES, GuideTemplate
 from .icons import draw_tool_icon
 
 # Categorized emoji picker (Noto Color Emoji / fontconfig fallback).
@@ -242,6 +245,41 @@ def _install_style() -> None:
             color: {TEAL};
             background-color: transparent;
         }}
+        .paint-guide {{
+            background: #FFF8E1;
+            border-bottom: 3px solid #FFC90E;
+            padding: 8px 12px;
+        }}
+        .paint-guide label, .paint-guide checkbutton label {{ color: {INK}; }}
+        .paint-guide-title {{ font-size: 19px; font-weight: 800; color: {TEAL}; }}
+        .paint-guide-hint {{ font-size: 16px; color: {INK}; }}
+        .paint-guide-feedback {{ font-size: 16px; font-weight: 700; }}
+        .paint-guide-feedback.ok {{ color: #1E8E3E; }}
+        .paint-guide-feedback.retry {{ color: #D35400; }}
+        .paint-guide-feedback.done {{ color: #A349A4; }}
+        .paint-guide-feedback.info {{ color: #4a5a62; }}
+        button.paint-guide-btn {{
+            background: #ffffff;
+            background-image: none;
+            border: 2px solid #FFC90E;
+            border-radius: 10px;
+            padding: 6px 12px;
+            font-size: 15px;
+            font-weight: 700;
+            color: {INK};
+        }}
+        button.paint-guide-btn:hover {{ background: #FFF2C2; }}
+        button.paint-guide-btn:disabled {{ opacity: 0.4; border-color: #d5dbe0; }}
+        button.paint-guide-card {{
+            background: #ffffff;
+            background-image: none;
+            border: 2px solid #d5dbe0;
+            border-radius: 14px;
+            padding: 8px;
+        }}
+        button.paint-guide-card:hover {{ border-color: #FFC90E; background: #FFF8E1; }}
+        .paint-guide-card-name {{ font-size: 16px; font-weight: 800; color: {INK}; }}
+        .paint-guide-picker-title {{ font-size: 22px; font-weight: 800; color: {TEAL}; }}
         """.encode()
     )
     Gtk.StyleContext.add_provider_for_screen(
@@ -327,6 +365,9 @@ class PaintWindow(Gtk.Window):
         self._text_box_gen = 0
         self._text_drag: dict[str, float] | None = None
         self._suppress_text_focus_commit = False
+        self._guide_timer: int | None = None
+        self._guide_phase = 0.0
+        self._guide_colored_default = True
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add(root)
@@ -337,7 +378,10 @@ class PaintWindow(Gtk.Window):
         root.pack_start(body, True, True, 0)
         body.pack_start(self._build_toolbox(), False, False, 0)
         body.pack_start(self._build_options(), False, False, 0)
-        body.pack_start(self._build_canvas_area(), True, True, 0)
+        center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        center.pack_start(self._build_guide_bar(), False, False, 0)
+        center.pack_start(self._build_canvas_area(), True, True, 0)
+        body.pack_start(center, True, True, 0)
         body.pack_start(self._build_layers_panel(), False, False, 0)
 
         root.pack_start(self._build_colors(), False, False, 0)
@@ -367,6 +411,11 @@ class PaintWindow(Gtk.Window):
         about.get_style_context().add_class("paint-header-btn")
         about.connect("clicked", lambda *_: self._show_about())
         header.pack_end(about, False, False, 0)
+        learn = Gtk.Button(label="🖍️ Aprende a dibujar")
+        learn.get_style_context().add_class("paint-header-btn")
+        learn.set_tooltip_text("Dibujos guiados figura a figura (casa, carro, silla…)")
+        learn.connect("clicked", lambda *_: self._open_guide_picker())
+        header.pack_end(learn, False, False, 0)
         return header
 
     def _build_menubar(self) -> Gtk.MenuBar:
@@ -452,6 +501,13 @@ class PaintWindow(Gtk.Window):
                 ("Mostrar cuadrícula", self._toggle_grid),
             ],
         )
+        guide_items: list[tuple[str, object]] = [("Elegir dibujo…", self._open_guide_picker), ("-", lambda: None)]
+        for template in GUIDE_TEMPLATES:
+            guide_items.append(
+                (f"{template.emoji} {template.name}", lambda t=template: self._begin_guide(t))
+            )
+        guide_items += [("-", lambda: None), ("Terminar dibujo guiado", self._stop_guide)]
+        add_menu("Aprende a dibujar", guide_items)
         return bar
 
     def _icon_button(self, tool: Tool) -> Gtk.Button:
@@ -766,6 +822,296 @@ class PaintWindow(Gtk.Window):
         self.canvas_fixed.put(self.drawing, CANVAS_PAD, CANVAS_PAD)
         self.canvas_scroll.add(self.canvas_fixed)
         return self.canvas_scroll
+
+    # ── Aprende a dibujar (dibujo guiado) ────────────────────────────────
+
+    def _guide_button(self, label: str, tip: str, handler) -> Gtk.Button:
+        button = Gtk.Button(label=label)
+        button.get_style_context().add_class("paint-guide-btn")
+        button.set_tooltip_text(tip)
+        button.connect("clicked", lambda *_: handler())
+        return button
+
+    def _build_guide_bar(self) -> Gtk.Widget:
+        self.guide_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.guide_bar.get_style_context().add_class("paint-guide")
+        self.guide_bar.set_no_show_all(True)
+
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.guide_bar.pack_start(content, True, True, 0)
+
+        self.guide_preview = Gtk.DrawingArea()
+        self.guide_preview.set_size_request(104, 104)
+        self.guide_preview.set_tooltip_text("Así va a quedar tu dibujo")
+        self.guide_preview.connect("draw", self._draw_guide_preview)
+        content.pack_start(self.guide_preview, False, False, 0)
+
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.guide_title = Gtk.Label(xalign=0)
+        self.guide_title.get_style_context().add_class("paint-guide-title")
+        self.guide_hint = Gtk.Label(xalign=0)
+        self.guide_hint.set_line_wrap(True)
+        self.guide_hint.get_style_context().add_class("paint-guide-hint")
+        self.guide_feedback = Gtk.Label(xalign=0)
+        self.guide_feedback.set_line_wrap(True)
+        self.guide_feedback.get_style_context().add_class("paint-guide-feedback")
+        self.guide_progress = Gtk.DrawingArea()
+        self.guide_progress.set_size_request(-1, 20)
+        self.guide_progress.connect("draw", self._draw_guide_progress)
+        texts.pack_start(self.guide_title, False, False, 0)
+        texts.pack_start(self.guide_hint, False, False, 0)
+        texts.pack_start(self.guide_feedback, False, False, 0)
+        texts.pack_start(self.guide_progress, False, False, 0)
+        content.pack_start(texts, True, True, 0)
+
+        buttons = Gtk.Grid()
+        buttons.set_row_spacing(6)
+        buttons.set_column_spacing(6)
+        buttons.set_valign(Gtk.Align.CENTER)
+        self.guide_back_btn = self._guide_button("◀ Atrás", "Volver al paso anterior", self._guide_back)
+        self.guide_help_btn = self._guide_button(
+            "✨ Hazlo por mí", "AidyPaint dibuja esta pieza por ti", self._guide_draw_for_me
+        )
+        self.guide_skip_btn = self._guide_button("Saltar ▶", "Pasar al siguiente paso sin dibujar", self._guide_skip)
+        self.guide_other_btn = self._guide_button("🎨 Otro dibujo", "Elegir otro dibujo", self._open_guide_picker)
+        close_btn = self._guide_button("✖ Terminar", "Salir del dibujo guiado (tu dibujo se queda)", self._stop_guide)
+        buttons.attach(self.guide_back_btn, 0, 0, 1, 1)
+        buttons.attach(self.guide_skip_btn, 1, 0, 1, 1)
+        buttons.attach(self.guide_help_btn, 0, 1, 2, 1)
+        buttons.attach(self.guide_other_btn, 0, 2, 1, 1)
+        buttons.attach(close_btn, 1, 2, 1, 1)
+        content.pack_start(buttons, False, False, 0)
+
+        options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        options.set_valign(Gtk.Align.CENTER)
+        self.guide_magnet_toggle = Gtk.CheckButton(label="🧲 Imán")
+        self.guide_magnet_toggle.set_active(True)
+        self.guide_magnet_toggle.set_tooltip_text(
+            "Activado: si te acercas, la pieza se acomoda sola en su lugar.\n"
+            "Desactivado: la pieza queda justo como la dibujaste."
+        )
+        self.guide_magnet_toggle.connect("toggled", self._on_guide_magnet_toggled)
+        self.guide_colored_toggle = Gtk.CheckButton(label="🎨 Piezas de color")
+        self.guide_colored_toggle.set_active(True)
+        self.guide_colored_toggle.set_tooltip_text(
+            "Activado: cada pieza sale pintada.\n"
+            "Desactivado: solo el contorno, para colorear después con el cubo."
+        )
+        self.guide_colored_toggle.connect("toggled", self._on_guide_colored_toggled)
+        options.pack_start(self.guide_magnet_toggle, False, False, 0)
+        options.pack_start(self.guide_colored_toggle, False, False, 0)
+        content.pack_start(options, False, False, 0)
+
+        content.show_all()
+        return self.guide_bar
+
+    def _draw_guide_preview(self, widget: Gtk.DrawingArea, ctx: cairo.Context) -> bool:
+        guide = self.model.guide
+        alloc = widget.get_allocation()
+        ctx.set_source_rgb(1, 1, 1)
+        ctx.rectangle(0, 0, alloc.width, alloc.height)
+        ctx.fill()
+        if guide is not None:
+            render_guide_preview(
+                ctx,
+                guide.template,
+                alloc.width,
+                alloc.height,
+                current=None if guide.finished else guide.index,
+                colored=guide.colored,
+            )
+        ctx.set_source_rgb(1.0, 0.79, 0.05)
+        ctx.set_line_width(2.0)
+        ctx.rectangle(1, 1, alloc.width - 2, alloc.height - 2)
+        ctx.stroke()
+        return False
+
+    def _draw_guide_progress(self, widget: Gtk.DrawingArea, ctx: cairo.Context) -> bool:
+        guide = self.model.guide
+        if guide is None:
+            return False
+        alloc = widget.get_allocation()
+        radius = 7.0
+        gap = 6.0
+        y = alloc.height / 2.0
+        for index in range(guide.total):
+            x = radius + 1 + index * (radius * 2 + gap)
+            if x + radius > alloc.width:
+                break
+            ctx.new_path()
+            ctx.arc(x, y, radius, 0, 2 * math.pi)
+            if index < guide.index:
+                ctx.set_source_rgb(0.13, 0.69, 0.3)
+                ctx.fill()
+            elif index == guide.index:
+                ctx.set_source_rgb(1, 1, 1)
+                ctx.fill_preserve()
+                ctx.set_source_rgb(0.0, 0.55, 0.85)
+                ctx.set_line_width(3.0)
+                ctx.stroke()
+            else:
+                ctx.set_source_rgb(0.8, 0.84, 0.86)
+                ctx.fill()
+        return False
+
+    def _open_guide_picker(self) -> None:
+        self._commit_inline_text()
+        dialog = Gtk.Dialog(title="Aprende a dibujar", transient_for=self, modal=True)
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        dialog.set_default_size(760, -1)
+        box = dialog.get_content_area()
+        box.set_border_width(14)
+        box.set_spacing(10)
+
+        heading = Gtk.Label(label="¿Qué quieres dibujar hoy? 🖍️", xalign=0)
+        heading.get_style_context().add_class("paint-guide-picker-title")
+        box.pack_start(heading, False, False, 0)
+        explain = Gtk.Label(
+            label="Elige un dibujo. Te iré mostrando cada figura: arrástrala del punto verde al punto rojo.",
+            xalign=0,
+        )
+        explain.set_line_wrap(True)
+        box.pack_start(explain, False, False, 0)
+
+        flow = Gtk.FlowBox()
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_max_children_per_line(5)
+        flow.set_min_children_per_line(3)
+        flow.set_row_spacing(10)
+        flow.set_column_spacing(10)
+        flow.set_homogeneous(True)
+        chosen: dict[str, GuideTemplate] = {}
+
+        def pick(template: GuideTemplate) -> None:
+            chosen["template"] = template
+            dialog.response(Gtk.ResponseType.OK)
+
+        for template in GUIDE_TEMPLATES:
+            card = Gtk.Button()
+            card.get_style_context().add_class("paint-guide-card")
+            card.set_tooltip_text(f"Dibujar {template.name.lower()} en {len(template.steps)} pasos")
+            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            thumb = Gtk.DrawingArea()
+            thumb.set_size_request(120, 110)
+            thumb.connect(
+                "draw",
+                lambda w, ctx, t=template: (
+                    render_guide_preview(ctx, t, w.get_allocated_width(), w.get_allocated_height()),
+                    False,
+                )[1],
+            )
+            column.pack_start(thumb, False, False, 0)
+            name = Gtk.Label(label=f"{template.emoji} {template.name}")
+            name.get_style_context().add_class("paint-guide-card-name")
+            column.pack_start(name, False, False, 0)
+            column.pack_start(Gtk.Label(label=f"{len(template.steps)} pasos"), False, False, 0)
+            card.add(column)
+            card.connect("clicked", lambda _b, t=template: pick(t))
+            flow.add(card)
+        box.pack_start(flow, True, True, 0)
+
+        colored = Gtk.CheckButton(label="🎨 Piezas de color (desactívalo para colorear tú después con el cubo)")
+        colored.set_active(self._guide_colored_default)
+        box.pack_start(colored, False, False, 0)
+        new_sheet = Gtk.CheckButton(label="📄 Empezar en una hoja nueva")
+        new_sheet.set_active(True)
+        box.pack_start(new_sheet, False, False, 0)
+
+        dialog.show_all()
+        response = dialog.run()
+        want_colored = colored.get_active()
+        want_new_sheet = new_sheet.get_active()
+        dialog.destroy()
+        template = chosen.get("template")
+        if response != Gtk.ResponseType.OK or template is None:
+            return
+        self._guide_colored_default = want_colored
+        self._begin_guide(template, colored=want_colored, new_sheet=want_new_sheet)
+
+    def _begin_guide(self, template: GuideTemplate, *, colored: bool | None = None, new_sheet: bool = True) -> None:
+        self._commit_inline_text()
+        if new_sheet and not self._confirm_discard():
+            return
+        if colored is None:
+            colored = self._guide_colored_default
+        self.model.start_guide(
+            template,
+            colored=colored,
+            magnet=self.guide_magnet_toggle.get_active(),
+            new_sheet=new_sheet,
+        )
+        if self._guide_timer is None:
+            self._guide_timer = GLib.timeout_add(90, self._guide_tick)
+        self._refresh_guide_bar()
+
+    def _stop_guide(self) -> None:
+        self.model.stop_guide()
+        self._refresh_guide_bar()
+
+    def _guide_tick(self) -> bool:
+        guide = self.model.guide
+        if guide is None or guide.finished:
+            self._guide_timer = None
+            if guide is not None:
+                guide.pulse = 0.0
+            self.drawing.queue_draw()
+            return False
+        self._guide_phase += 0.32
+        guide.pulse = 0.5 + 0.5 * math.sin(self._guide_phase)
+        self.drawing.queue_draw()
+        return True
+
+    def _ensure_guide_timer(self) -> None:
+        if self.model.guide_active() and self._guide_timer is None:
+            self._guide_timer = GLib.timeout_add(90, self._guide_tick)
+
+    def _guide_back(self) -> None:
+        self.model.guide_back()
+        self._ensure_guide_timer()
+
+    def _guide_draw_for_me(self) -> None:
+        self.model.guide_draw_for_me()
+
+    def _guide_skip(self) -> None:
+        self.model.guide_skip()
+
+    def _on_guide_magnet_toggled(self, button: Gtk.CheckButton) -> None:
+        if self.model.guide is not None:
+            self.model.guide.magnet = button.get_active()
+
+    def _on_guide_colored_toggled(self, button: Gtk.CheckButton) -> None:
+        self._guide_colored_default = button.get_active()
+        self.model.set_guide_colored(button.get_active())
+
+    def _refresh_guide_bar(self) -> None:
+        if not hasattr(self, "guide_bar"):
+            return
+        guide = self.model.guide
+        if guide is None:
+            self.guide_bar.hide()
+            return
+        self.guide_bar.show()
+        self.guide_title.set_text(guide.title())
+        self.guide_hint.set_text(guide.hint())
+        feedback_ctx = self.guide_feedback.get_style_context()
+        for mood in ("ok", "retry", "done", "info"):
+            feedback_ctx.remove_class(mood)
+        feedback_ctx.add_class(guide.mood)
+        self.guide_feedback.set_text(guide.feedback)
+        self.guide_back_btn.set_sensitive(guide.index > 0)
+        self.guide_help_btn.set_sensitive(not guide.finished)
+        self.guide_skip_btn.set_sensitive(not guide.finished)
+        for toggle, value, handler in (
+            (self.guide_magnet_toggle, guide.magnet, self._on_guide_magnet_toggled),
+            (self.guide_colored_toggle, guide.colored, self._on_guide_colored_toggled),
+        ):
+            if toggle.get_active() != value:
+                toggle.handler_block_by_func(handler)
+                toggle.set_active(value)
+                toggle.handler_unblock_by_func(handler)
+        self.guide_preview.queue_draw()
+        self.guide_progress.queue_draw()
+        self._ensure_guide_timer()
 
     def _build_status(self) -> Gtk.Box:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
@@ -1133,6 +1479,7 @@ class PaintWindow(Gtk.Window):
         self.drawing.queue_draw()
         self._rebuild_layers_list()
         self._refresh_chrome()
+        self._refresh_guide_bar()
 
     def _refresh_chrome(self) -> None:
         for tool, button in self._tool_buttons.items():
@@ -1400,11 +1747,13 @@ class PaintWindow(Gtk.Window):
         width, height = self._ask_size(self.model.width, self.model.height, title="Nuevo dibujo")
         if width is None:
             return
+        self.model.stop_guide()
         self.model.new_canvas(width, height)
 
     def _clear_image(self) -> None:
         if not self._confirm_discard():
             return
+        self.model.stop_guide()
         self.model.new_canvas(self.model.width, self.model.height)
         self.model.dirty = True
         self._refresh_chrome()
@@ -1522,6 +1871,7 @@ class PaintWindow(Gtk.Window):
         except Exception as exc:  # noqa: BLE001
             self._error(f"No se pudo abrir {path.name}: {exc}")
             return
+        self.model.stop_guide()
         self.model.load_surface(_surface_from_pixbuf(pixbuf), path=str(path))
 
     def _save(self) -> None:

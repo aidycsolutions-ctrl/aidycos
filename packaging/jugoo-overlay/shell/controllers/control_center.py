@@ -118,13 +118,21 @@ class ControlCenterController:
     def toggle_network_panel(self) -> None:
         self._toggle_panel(self._network_panel, self._ethernet_widget.get_anchor_button())
 
+    def open_network_panel(self) -> None:
+        """Show the Wi-Fi panel even if it is already open (voice commands)."""
+        self._open_panel(self._network_panel, self._ethernet_widget.get_anchor_button())
+
     def toggle_bluetooth_panel(self) -> None:
-        anchor = (
-            self._bluetooth_widget.get_anchor_button()
-            if self._bluetooth_widget is not None
-            else self._ethernet_widget.get_anchor_button()
-        )
-        self._toggle_panel(self._bluetooth_panel, anchor)
+        self._toggle_panel(self._bluetooth_panel, self._bluetooth_anchor())
+
+    def open_bluetooth_panel(self) -> None:
+        """Show the Bluetooth panel even if it is already open (voice commands)."""
+        self._open_panel(self._bluetooth_panel, self._bluetooth_anchor())
+
+    def _bluetooth_anchor(self) -> Gtk.Widget:
+        if self._bluetooth_widget is not None:
+            return self._bluetooth_widget.get_anchor_button()
+        return self._ethernet_widget.get_anchor_button()
 
     def toggle_full_control_center(self) -> None:
         self._power_widget.close_menu()

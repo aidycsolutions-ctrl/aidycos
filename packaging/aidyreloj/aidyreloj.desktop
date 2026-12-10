@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Reloj
+GenericName=Alarmas y cronómetro
+Comment=Alarmas, cronómetro y temporizador de AidyCOS (también por voz con Super+I)
+Exec=aidyreloj ui
+TryExec=aidyreloj
+Icon=aidyreloj
+Terminal=false
+Categories=Utility;Clock;
+StartupNotify=true
+Keywords=reloj;alarma;alarmas;despertador;cronómetro;cronometro;temporizador;timer;stopwatch;cuenta regresiva;
+StartupWMClass=aidyreloj
+Actions=cronometro;temporizador;
+
+[Desktop Action cronometro]
+Name=Cronómetro
+Exec=aidyreloj ui --pestana cronometro
+
+[Desktop Action temporizador]
+Name=Temporizador
+Exec=aidyreloj ui --pestana temporizador

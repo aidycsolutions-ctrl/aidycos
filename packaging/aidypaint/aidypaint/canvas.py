@@ -14,6 +14,8 @@ gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Pango, PangoCairo  # noqa: E402
 
+from .guide import GuideSession, GuideStep, GuideTemplate, fit_template, step_box  # noqa: E402
+
 # Prefer a color-emoji capable stack when available (Debian: fonts-noto-color-emoji).
 TEXT_FONT = "Sans, Noto Color Emoji, Symbola"
 TEXT_FONT_CSS = 'Sans, "Noto Color Emoji", Symbola'
@@ -196,6 +198,9 @@ class Layer:
 class DocSnapshot:
     layers: list[Layer]
     active: int
+    # Guided-drawing progress at the time of the snapshot (so undo/redo rewinds steps too).
+    guide_id: int | None = None
+    guide_index: int = 0
 
 
 def _clone_surface(surface: cairo.ImageSurface) -> cairo.ImageSurface:
@@ -366,6 +371,15 @@ def _draw_shape(
         ctx.stroke()
         return
 
+    if not _box_shape_path(ctx, tool, x0, y0, x1, y1):
+        return
+    if filled:
+        ctx.fill_preserve()
+    ctx.stroke()
+
+
+def _box_shape_path(ctx: cairo.Context, tool: str, x0: float, y0: float, x1: float, y1: float) -> bool:
+    """Append the closed path of a box shape; False if the tool is not a box shape."""
     left, right = sorted((x0, x1))
     top, bottom = sorted((y0, y1))
     w = max(1.0, right - left)
@@ -378,7 +392,9 @@ def _draw_shape(
         ctx.save()
         ctx.translate(left + w / 2.0, top + h / 2.0)
         ctx.scale(max(w / 2.0, 0.5), max(h / 2.0, 0.5))
+        ctx.new_sub_path()
         ctx.arc(0.0, 0.0, 1.0, 0.0, 2.0 * math.pi)
+        ctx.close_path()
         ctx.restore()
     elif tool == Tool.TRIANGLE:
         ctx.move_to(left + w / 2.0, top)
@@ -392,10 +408,163 @@ def _draw_shape(
         ctx.line_to(left, top + h / 2.0)
         ctx.close_path()
     else:
+        return False
+    return True
+
+
+GUIDE_INK = PaintColor.from_hex("#1B2428")
+_GUIDE_BLUE = (0.0, 0.55, 0.85)
+_GUIDE_START = (0.13, 0.69, 0.3)
+_GUIDE_END = (0.93, 0.11, 0.14)
+
+
+def _draw_guide_piece(
+    ctx: cairo.Context,
+    tool: str,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    *,
+    fill: PaintColor | None,
+    ink: PaintColor,
+    outline: float,
+    line_width: float,
+) -> None:
+    """Draw one finished guided piece: colored fill (optional) with a dark outline."""
+    if tool in (Tool.LINE, Tool.ARROW):
+        _draw_shape(ctx, Tool(tool), x0, y0, x1, y1, fill or ink, line_width)
         return
-    if filled:
+    ctx.save()
+    ctx.new_path()
+    if not _box_shape_path(ctx, tool, x0, y0, x1, y1):
+        ctx.restore()
+        return
+    if fill is not None:
+        ctx.set_source_rgba(*fill.as_tuple())
         ctx.fill_preserve()
+    _stroke_setup(ctx, ink, outline)
     ctx.stroke()
+    ctx.restore()
+
+
+def _guide_dot(ctx: cairo.Context, x: float, y: float, rgb: tuple[float, float, float], radius: float) -> None:
+    ctx.new_path()
+    ctx.arc(x, y, radius + 2.5, 0, 2 * math.pi)
+    ctx.set_source_rgb(1, 1, 1)
+    ctx.fill()
+    ctx.arc(x, y, radius, 0, 2 * math.pi)
+    ctx.set_source_rgb(*rgb)
+    ctx.fill()
+
+
+def _draw_guide_overlay(ctx: cairo.Context, guide: GuideSession) -> None:
+    """Ghost of the remaining pieces plus the pulsing piece the child must draw now."""
+    step = guide.current
+    if step is None:
+        return
+    pulse = max(0.0, min(1.0, guide.pulse))
+    ctx.save()
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+
+    # Upcoming pieces: faint dashes so the child sees the whole picture.
+    ctx.set_dash([6.0, 6.0])
+    ctx.set_line_width(2.0)
+    for future in guide.template.steps[guide.index + 1 :]:
+        fx0, fy0, fx1, fy1 = guide.to_canvas(future)
+        ctx.new_path()
+        if future.is_line:
+            ctx.move_to(fx0, fy0)
+            ctx.line_to(fx1, fy1)
+        else:
+            _box_shape_path(ctx, future.tool, fx0, fy0, fx1, fy1)
+        ctx.set_source_rgba(0.35, 0.42, 0.47, 0.3)
+        ctx.stroke()
+
+    x0, y0, x1, y1 = guide.to_canvas(step)
+    hint = PaintColor.from_hex(step.color)
+
+    # Bounding box for shapes whose corners are not on the outline (circle, triangle…).
+    if not step.is_line and step.tool != Tool.RECT:
+        ctx.new_path()
+        ctx.set_dash([3.0, 5.0])
+        ctx.set_line_width(1.5)
+        ctx.rectangle(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+        ctx.set_source_rgba(*_GUIDE_BLUE, 0.45)
+        ctx.stroke()
+
+    # Current piece: soft colored fill + marching blue dashes.
+    ctx.new_path()
+    if step.is_line:
+        ctx.move_to(x0, y0)
+        ctx.line_to(x1, y1)
+    else:
+        _box_shape_path(ctx, step.tool, x0, y0, x1, y1)
+        ctx.set_source_rgba(hint.r, hint.g, hint.b, 0.18 + 0.2 * pulse)
+        ctx.fill_preserve()
+    ctx.set_dash([12.0, 7.0], -19.0 * pulse)
+    ctx.set_line_width(5.0 if step.is_line else 4.0)
+    ctx.set_source_rgba(*_GUIDE_BLUE, 0.7 + 0.3 * pulse)
+    ctx.stroke()
+
+    # Drag direction: dotted line from the green start to the red end.
+    if not step.is_line:
+        ctx.new_path()
+        ctx.set_dash([2.0, 6.0])
+        ctx.set_line_width(2.0)
+        ctx.move_to(x0, y0)
+        ctx.line_to(x1, y1)
+        ctx.set_source_rgba(*_GUIDE_BLUE, 0.5)
+        ctx.stroke()
+    ctx.set_dash([])
+    radius = 8.0 + 3.0 * pulse
+    _guide_dot(ctx, x0, y0, _GUIDE_START, radius)
+    _guide_dot(ctx, x1, y1, _GUIDE_END, radius)
+    ctx.restore()
+
+
+def render_guide_preview(
+    ctx: cairo.Context,
+    template: GuideTemplate,
+    width: float,
+    height: float,
+    *,
+    current: int | None = None,
+    colored: bool = True,
+) -> None:
+    """Draw the finished template scaled into width×height (thumbnails and step preview).
+
+    With ``current`` set, pieces after it are faded and the current one is outlined in blue.
+    """
+    scale, ox, oy = fit_template(template, width, height, margin=0.06)
+    outline = max(1.2, scale * 0.7)
+    line_width = max(2.0, scale * 1.8)
+    for index, piece in enumerate(template.steps):
+        fade = current is not None and index > current
+        if fade:
+            ctx.push_group()
+        box = step_box(piece, scale, ox, oy)
+        fill = PaintColor.from_hex(piece.color) if colored or piece.is_line else None
+        _draw_guide_piece(ctx, piece.tool, *box, fill=fill, ink=GUIDE_INK, outline=outline, line_width=line_width)
+        if fade:
+            ctx.pop_group_to_source()
+            ctx.paint_with_alpha(0.25)
+    if current is not None and 0 <= current < len(template.steps):
+        piece = template.steps[current]
+        x0, y0, x1, y1 = step_box(piece, scale, ox, oy)
+        ctx.save()
+        ctx.new_path()
+        if piece.is_line:
+            ctx.move_to(x0, y0)
+            ctx.line_to(x1, y1)
+        else:
+            _box_shape_path(ctx, piece.tool, x0, y0, x1, y1)
+        ctx.set_source_rgb(*_GUIDE_BLUE)
+        ctx.set_line_width(3.0)
+        ctx.set_dash([5.0, 3.0])
+        ctx.stroke()
+        ctx.restore()
 
 
 def _pixel_offset(surface: cairo.ImageSurface, x: int, y: int) -> int:
@@ -569,6 +738,7 @@ class CanvasModel:
         self._resize_source: cairo.ImageSurface | None = None
         self.pointer_slop = 8.0
         self._layer_counter = 1
+        self.guide: GuideSession | None = None
         self.changed_callbacks: list[Callable[[], None]] = []
 
     @property
@@ -592,6 +762,9 @@ class CanvasModel:
             callback()
 
     def snap_enabled(self) -> bool:
+        if self.guide_active():
+            # The guide has its own targets; snapping would fight them.
+            return False
         return self.show_grid and self.snap_to_grid and self.grid_size >= 2
 
     def snap_point(self, x: float, y: float) -> tuple[float, float]:
@@ -609,9 +782,22 @@ class CanvasModel:
     def _clone_layers(self) -> list[Layer]:
         return [layer.clone() for layer in self.layers]
 
+    def _guide_marker(self) -> tuple[int | None, int]:
+        if self.guide is None:
+            return (None, 0)
+        return (self.guide.id, self.guide.index)
+
+    def _restore_guide_marker(self, snap: DocSnapshot) -> None:
+        if self.guide is None:
+            return
+        index = snap.guide_index if snap.guide_id == self.guide.id else 0
+        if index != self.guide.index:
+            self.guide.set_index(index)
+            self._apply_guide_step()
+
     def snapshot(self) -> None:
         self._commit_floating_selection()
-        self._undo.append(DocSnapshot(self._clone_layers(), self.active))
+        self._undo.append(DocSnapshot(self._clone_layers(), self.active, *self._guide_marker()))
         if len(self._undo) > MAX_UNDO:
             self._undo.pop(0)
         self._redo.clear()
@@ -626,7 +812,7 @@ class CanvasModel:
         if not self._undo:
             return
         self._commit_floating_selection()
-        self._redo.append(DocSnapshot(self._clone_layers(), self.active))
+        self._redo.append(DocSnapshot(self._clone_layers(), self.active, *self._guide_marker()))
         snap = self._undo.pop()
         self.layers = snap.layers
         self.active = min(snap.active, len(self.layers) - 1)
@@ -635,13 +821,14 @@ class CanvasModel:
         self.dirty = True
         self.selection = None
         self._preview = None
+        self._restore_guide_marker(snap)
         self.notify()
 
     def redo(self) -> None:
         if not self._redo:
             return
         self._commit_floating_selection()
-        self._undo.append(DocSnapshot(self._clone_layers(), self.active))
+        self._undo.append(DocSnapshot(self._clone_layers(), self.active, *self._guide_marker()))
         snap = self._redo.pop()
         self.layers = snap.layers
         self.active = min(snap.active, len(self.layers) - 1)
@@ -650,7 +837,147 @@ class CanvasModel:
         self.dirty = True
         self.selection = None
         self._preview = None
+        self._restore_guide_marker(snap)
         self.notify()
+
+    # ── Guided drawing ("Aprende a dibujar") ─────────────────────────────
+
+    def guide_active(self) -> bool:
+        return self.guide is not None and not self.guide.finished
+
+    def start_guide(
+        self,
+        template: GuideTemplate,
+        *,
+        colored: bool = True,
+        magnet: bool = True,
+        new_sheet: bool = True,
+    ) -> GuideSession:
+        self._commit_floating_selection()
+        self.selection = None
+        self.guide = None
+        if new_sheet:
+            self.new_canvas(self.width, self.height)
+        self.guide = GuideSession(template, self.width, self.height, colored=colored, magnet=magnet)
+        self._apply_guide_step()
+        self.notify()
+        return self.guide
+
+    def stop_guide(self) -> None:
+        if self.guide is None:
+            return
+        self.guide = None
+        self._preview = None
+        self.notify()
+
+    def set_guide_colored(self, colored: bool) -> None:
+        if self.guide is None:
+            return
+        self.guide.colored = colored
+        self._apply_guide_step()
+        self.notify()
+
+    def _apply_guide_step(self) -> None:
+        """Pick the tool and suggested color for the step the child is on."""
+        guide = self.guide
+        if guide is None:
+            return
+        step = guide.current
+        if step is None:
+            # Done: hand over the paint bucket so they can color their drawing.
+            self.tool = Tool.FILL
+            self.color = PaintColor.from_hex(guide.template.steps[0].color)
+            return
+        self.tool = Tool(step.tool)
+        if guide.colored or step.is_line:
+            self.color = PaintColor.from_hex(step.color)
+        else:
+            self.color = GUIDE_INK
+
+    def _guide_piece_fill(self, step: GuideStep) -> PaintColor | None:
+        assert self.guide is not None
+        if step.is_line:
+            return self.color if self.guide.colored else GUIDE_INK
+        return self.color if self.guide.colored else None
+
+    def _paint_guide_piece(self, step: GuideStep, box: tuple[float, float, float, float]) -> None:
+        assert self.guide is not None
+        ctx = cairo.Context(self.surface)
+        _draw_guide_piece(
+            ctx,
+            step.tool,
+            *box,
+            fill=self._guide_piece_fill(step),
+            ink=GUIDE_INK,
+            outline=self.guide.outline_width,
+            line_width=self.guide.line_width,
+        )
+
+    def _guide_handles(self, tool: Tool) -> bool:
+        return self.guide_active() and self.guide is not None and self.guide.current is not None and tool == self.guide.current.tool
+
+    def _finish_guided_shape(self, ox: float, oy: float, x: float, y: float) -> None:
+        guide = self.guide
+        assert guide is not None
+        step = guide.current
+        assert step is not None
+        drawn = (ox, oy, x, y)
+        if math.hypot(x - ox, y - oy) < 6.0:
+            self._drop_last_snapshot()
+            guide.say_retry(tiny=True)
+            return
+        if not guide.matches(step, drawn):
+            self._drop_last_snapshot()
+            guide.say_retry()
+            return
+        box = guide.to_canvas(step) if guide.magnet else drawn
+        self._paint_guide_piece(step, box)
+        self.dirty = True
+        guide.advance()
+        self._apply_guide_step()
+
+    def _drop_last_snapshot(self) -> None:
+        """Forget the snapshot taken for a stroke that ended up drawing nothing."""
+        if self._undo:
+            self._undo.pop()
+
+    def guide_draw_for_me(self) -> bool:
+        """Draw the current piece exactly (the "help me" button)."""
+        if not self.guide_active():
+            return False
+        assert self.guide is not None and self.guide.current is not None
+        step = self.guide.current
+        self.snapshot()
+        self._paint_guide_piece(step, self.guide.to_canvas(step))
+        self.dirty = True
+        self.guide.advance(praise="¡Listo! ✨ Ahora te toca a ti.")
+        self._apply_guide_step()
+        self.notify()
+        return True
+
+    def guide_skip(self) -> bool:
+        if not self.guide_active():
+            return False
+        assert self.guide is not None
+        self.guide.advance(praise="Paso saltado. ¡Sigamos! ➡️")
+        self._apply_guide_step()
+        self.notify()
+        return True
+
+    def guide_back(self) -> bool:
+        """Go back one step, erasing that piece if it was the last thing drawn."""
+        guide = self.guide
+        if guide is None or guide.index <= 0:
+            return False
+        last = self._undo[-1] if self._undo else None
+        if last is not None and last.guide_id == guide.id and last.guide_index == guide.index - 1:
+            self.undo()
+            guide.set_index(guide.index, message="Volvimos un paso. ¡Inténtalo otra vez! 🙂")
+        else:
+            guide.set_index(guide.index - 1, message="Volvimos un paso. 🙂")
+            self._apply_guide_step()
+        self.notify()
+        return True
 
     def clear_selection(self) -> None:
         self._commit_floating_selection()
@@ -1270,7 +1597,13 @@ class CanvasModel:
             self.notify()
             return
 
-        if self.tool in SHAPE_TOOLS and self._shape_origin is not None:
+        if self.tool in SHAPE_TOOLS and self._shape_origin is not None and self._guide_handles(self.tool):
+            ox, oy = self._shape_origin
+            self._finish_guided_shape(ox, oy, x, y)
+        elif self.tool in SHAPE_TOOLS and self._shape_origin is not None:
+            if self.guide_active() and self.guide is not None:
+                # Another shape is fine (it's their drawing), but remind them which one the step wants.
+                self.guide.say_wrong_tool()
             ox, oy = self._shape_origin
             sx, sy = self.snap_point(x, y)
             color = getattr(self, "_active_color", self.color)
@@ -1414,7 +1747,22 @@ class CanvasModel:
         ctx.set_source_surface(composed, 0, 0)
         ctx.paint()
 
-        if self.tool in SHAPE_TOOLS and self._preview is not None:
+        if self.guide is not None and self.guide_active():
+            _draw_guide_overlay(ctx, self.guide)
+
+        if self.tool in SHAPE_TOOLS and self._preview is not None and self._guide_handles(self.tool):
+            assert self.guide is not None and self.guide.current is not None
+            step = self.guide.current
+            _draw_guide_piece(
+                ctx,
+                step.tool,
+                *self._preview,
+                fill=self._guide_piece_fill(step),
+                ink=GUIDE_INK,
+                outline=self.guide.outline_width,
+                line_width=self.guide.line_width,
+            )
+        elif self.tool in SHAPE_TOOLS and self._preview is not None:
             x0, y0, x1, y1 = self._preview
             color = getattr(self, "_active_color", self.color)
             paint = PaintColor(color.r, color.g, color.b, color.a * self.brush_opacity)

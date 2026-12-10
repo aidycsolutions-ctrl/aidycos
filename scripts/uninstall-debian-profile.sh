@@ -397,6 +397,8 @@ remove_system_binaries() {
     /usr/local/bin/aidycos-cajon \
     /usr/local/bin/aidycos-aidyc-autostart \
     /usr/local/bin/aidycos-login-sound \
+    /usr/local/bin/aidycos-voice-setup \
+    /usr/local/bin/aidycos-voz-aprender \
     /usr/local/bin/aidycos-download-dir \
     /usr/local/bin/aidycos-prefer-external-display \
     /usr/local/bin/aidycos-numlock \
