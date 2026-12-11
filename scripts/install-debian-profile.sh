@@ -337,6 +337,9 @@ fi
 "${ROOT}/scripts/install-aidyc-explorer.sh" --preserve-modified
 apt_install_missing -t trixie-backports \
   hyprland xdg-desktop-portal-hyprland hyprland-guiutils hyprpolkitagent
+# Jugoo's Qt/QML bar runs on Wayland. Without Qt's QPA plugin the main shell
+# starts but hides its GTK window, leaving no visible bar.
+apt_install_missing qt6-wayland
 apt_install_missing plymouth plymouth-themes
 # Polkit agent is required so Synaptic/Flatpak can ask for the admin password in GUI.
 POLKIT_AGENT=""
