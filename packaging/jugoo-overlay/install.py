@@ -35,6 +35,9 @@ def replace_once(path: Path, old: str, new: str, description: str) -> None:
 
 def try_replace_once(path: Path, old: str, new: str, description: str) -> bool:
     """Like replace_once, but skip with a warning when the checkout already diverged."""
+    if not path.is_file():
+        print(f"Aviso: se omite {description}: no existe {path}", flush=True)
+        return False
     text = path.read_text(encoding="utf-8")
     if new in text:
         return False
