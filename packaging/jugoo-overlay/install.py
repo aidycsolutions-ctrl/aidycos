@@ -50,6 +50,11 @@ def try_replace_once(path: Path, old: str, new: str, description: str) -> bool:
 
 def replace_desktop_icons_editor(root: Path, overlay: Path) -> None:
     pages = root / "shell/widgets/configuraciones/pages.py"
+    # This editor belongs to the legacy GTK settings UI. Newer Jugoo checkouts
+    # provide settings through Qt/QML and have no pages.py to extend.
+    if not pages.is_file():
+        print("Aviso: se omite el editor GTK de iconos: este Jugoo no tiene pages.py", flush=True)
+        return
     editor_file = overlay / "widgets/configuraciones/desktop_icons_editor.py"
     editor = editor_file.read_text(encoding="utf-8")
     page_text = pages.read_text(encoding="utf-8")
@@ -259,6 +264,100 @@ box.settings-desktop-icons {{
     if not backup.exists():
         shutil.copy2(style, backup)
     style.write_text(text.rstrip() + "\n" + css, encoding="utf-8")
+
+
+def install_qt_layer_shell_compat(root: Path) -> None:
+    """Backport QML layer-shell properties to Debian 13's LayerShellQt 6.3 API."""
+    layer_shell = root / "shell/qt/runtime/layer_shell.py"
+    try_replace_once(
+        layer_shell,
+        '    for root in (Path("/usr/lib/qt6/qml"), Path("/usr/lib64/qt6/qml")):\n',
+        '    qml_roots = (\n'
+        '        Path("/usr/lib/qt6/qml"),\n'
+        '        Path("/usr/lib64/qt6/qml"),\n'
+        '        *Path("/usr/lib").glob("*/qt6/qml"),\n'
+        '    )\n'
+        '    for root in qml_roots:\n',
+        "detectar el módulo LayerShellQt en la ruta multiarch de Debian",
+    )
+    qml_root = root / "shell/qt/qml"
+    if not qml_root.is_dir():
+        return
+    for path in qml_root.rglob("*.qml"):
+        original = path.read_text(encoding="utf-8")
+        updated = original.replace("LayerShell.Window.screen:", "screen:")
+        updated = updated.replace("    LayerShell.Window.activateOnShow: false\n", "")
+        # This property was added after Debian 13's LayerShellQt 6.3. QWindow
+        # already selects the active output, so leaving it out keeps the OSD
+        # on the compositor-selected screen without blocking QML loading.
+        updated = updated.replace("    LayerShell.Window.wantsToBeOnActiveScreen: true\n", "")
+        if updated == original:
+            continue
+        backup = path.with_suffix(path.suffix + ".aidycos-backup")
+        if not backup.exists():
+            shutil.copy2(path, backup)
+        path.write_text(updated, encoding="utf-8")
+
+
+def install_qt_bar_keyboard_cat_compat(root: Path) -> None:
+    """Read the current GTK keyboard-cat state from the Qt bar adapter."""
+    path = root / "shell/qt/host/bar.py"
+    if not path.is_file():
+        return
+    try_replace_once(
+        path,
+        '        cat_file = f"keyboard_frame{cat._frame_index + 1}.svg" if cat._typing else "keyboard_standy.svg"\n',
+        '        cat_active = bool(\n'
+        '            getattr(cat, "_typing", False)\n'
+        '            or getattr(cat, "_pressed_codes", ())\n'
+        '            or getattr(cat, "_burst_left", 0)\n'
+        '        )\n'
+        '        cat_file = f"keyboard_frame{cat._frame_index + 1}.svg" if cat_active else "keyboard_standy.svg"\n',
+        "adaptar el estado del gato teclado al contrato de QtBarHost",
+    )
+
+
+def install_control_center_call_compat(root: Path) -> None:
+    """Match legacy app calls when the GTK Bluetooth controller overlay is used."""
+    if (root / "shell/qt/runtime/app.py").is_file():
+        return
+    app = root / "shell/app.py"
+    if not app.is_file():
+        return
+    old = (
+        "        self.control_center_controller = ControlCenterController(\n"
+        "            self.event_bus,\n"
+        "            self.network_service,\n"
+        "            self.bluetooth_service,\n"
+        "            self.ethernet_widget,\n"
+        "            self.bluetooth_widget,\n"
+        "            self.power_widget,\n"
+        "            self,\n"
+        "            phone_service=self.phone_service,\n"
+        "            phone_widget=self.phone_widget,\n"
+        "            remote_service=self.remote_service,\n"
+        "        )\n"
+    )
+    new = (
+        "        self.control_center_controller = ControlCenterController(\n"
+        "            self.event_bus,\n"
+        "            self.network_service,\n"
+        "            self.ethernet_widget,\n"
+        "            self.power_widget,\n"
+        "            self,\n"
+        "            bluetooth_service=self.bluetooth_service,\n"
+        "            bluetooth_widget=self.bluetooth_widget,\n"
+        "            phone_service=self.phone_service,\n"
+        "            phone_widget=self.phone_widget,\n"
+        "            remote_service=self.remote_service,\n"
+        "        )\n"
+    )
+    try_replace_once(
+        app,
+        old,
+        new,
+        "adaptar argumentos del centro de control al controlador Jugoo",
+    )
 
 
 def install_desktop_icons(root: Path) -> None:
@@ -509,30 +608,85 @@ def install_desktop_icons(root: Path) -> None:
         schema.write_text(schema_text, encoding="utf-8")
 
     pages = root / "shell/widgets/configuraciones/pages.py"
-    editor_file = overlay / "widgets/configuraciones/desktop_icons_editor.py"
-    editor = editor_file.read_text(encoding="utf-8")
-    replace_once(
-        pages,
-        "_CUSTOM_EDITOR_KEYS = frozenset(\n    {\n",
-        "_CUSTOM_EDITOR_KEYS = frozenset(\n    {\n        \"escritorio.icons_editor\",\n",
-        "registrar el editor de iconos",
-    )
-    replace_once(
-        pages,
-        "            elif definition.key == \"widgets.task_priorities_json\":\n"
-        "                page.pack_start(_task_priorities_editor(manager, on_change), False, False, 0)\n",
-        "            elif definition.key == \"widgets.task_priorities_json\":\n"
-        "                page.pack_start(_task_priorities_editor(manager, on_change), False, False, 0)\n"
-        "            elif definition.key == \"escritorio.icons_editor\":\n"
-        "                page.pack_start(_desktop_icons_editor(manager), False, False, 0)\n",
-        "mostrar el editor de iconos en configuración",
-    )
-    replace_desktop_icons_editor(root, overlay)
+    if pages.is_file():
+        editor_file = overlay / "widgets/configuraciones/desktop_icons_editor.py"
+        replace_once(
+            pages,
+            "_CUSTOM_EDITOR_KEYS = frozenset(\n    {\n",
+            "_CUSTOM_EDITOR_KEYS = frozenset(\n    {\n        \"escritorio.icons_editor\",\n",
+            "registrar el editor de iconos",
+        )
+        replace_once(
+            pages,
+            "            elif definition.key == \"widgets.task_priorities_json\":\n"
+            "                page.pack_start(_task_priorities_editor(manager, on_change), False, False, 0)\n",
+            "            elif definition.key == \"widgets.task_priorities_json\":\n"
+            "                page.pack_start(_task_priorities_editor(manager, on_change), False, False, 0)\n"
+            "            elif definition.key == \"escritorio.icons_editor\":\n"
+            "                page.pack_start(_desktop_icons_editor(manager), False, False, 0)\n",
+            "mostrar el editor de iconos en configuración",
+        )
+        replace_desktop_icons_editor(root, overlay)
     ensure_desktop_icons_css(root)
+
+
+# Files that the AidyCOS integration branch of Jugoo (Carlos's Qt/QML upstream
+# merged with the AidyCOS fork) already carries, with the AidyCOS features of
+# these overlay copies merged in. Copying the overlay version over them would
+# bring back older code and break the Qt bar/center (see
+# integracion/upstream-carlos in the Jugoo repo). Paths are relative to shell/.
+AIDYCOS_INTEGRATED_FILES = frozenset(
+    {
+        "assets/cat/keyboard/keyboard_frame1.svg",
+        "assets/cat/keyboard/keyboard_frame2.svg",
+        "assets/cat/keyboard/keyboard_standy.svg",
+        "controllers/applications.py",
+        "controllers/bar_retract.py",
+        "controllers/control_center.py",
+        "icons.py",
+        "popup_handle.py",
+        "servicios/bluetooth/__init__.py",
+        "servicios/bluetooth/service.py",
+        "servicios/escritorio/bar_retract.py",
+        "servicios/red/network.py",
+        "servicios/red/network_hotspot.py",
+        "widgets/aplicaciones/launcher.py",
+        "widgets/barra/bluetooth.py",
+        "widgets/barra/keyboard_cat.py",
+        "widgets/barra/power.py",
+        "widgets/barra/stats.py",
+        "widgets/centro_control/bluetooth_section.py",
+        "widgets/centro_control/popup.py",
+        "widgets/centro_control/views.py",
+        "widgets/notificaciones/assistant_card.py",
+    }
+)
+
+
+def jugoo_has_aidycos_integration(root: Path) -> bool:
+    """True for the Jugoo integration branch (upstream Qt + AidyCOS features).
+
+    ``shell/hypr_compat.py`` only exists there: it runs upstream's Lua Hyprland
+    dispatches on AidyCOS's classic hyprland.conf session.
+    """
+    return (root / "shell/hypr_compat.py").is_file()
+
+
+def _integrated_destination(destination: Path) -> bool:
+    parts = destination.parts
+    if "shell" not in parts:
+        return False
+    index = len(parts) - 1 - parts[::-1].index("shell")
+    root = Path(*parts[:index])
+    relative = "/".join(parts[index + 1 :])
+    return relative in AIDYCOS_INTEGRATED_FILES and jugoo_has_aidycos_integration(root)
 
 
 def install_overlay_file(source: Path, destination: Path) -> None:
     if destination.exists() and destination.read_bytes() == source.read_bytes():
+        return
+    if destination.exists() and _integrated_destination(destination):
+        print(f"Se conserva la versión integrada de Jugoo: {destination.name}", flush=True)
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
@@ -1541,8 +1695,9 @@ def install_network_wifi(root: Path) -> None:
 
 def install_bluetooth(root: Path) -> None:
     """Install BlueZ-backed Bluetooth panel + bar indicator (Wi-Fi-like UX)."""
+    qt_shell = (root / "shell/qt/runtime/app.py").is_file()
     overlay = Path(__file__).parent / "shell"
-    for relative in (
+    bluetooth_overlays = (
         Path("servicios/bluetooth/__init__.py"),
         Path("servicios/bluetooth/service.py"),
         Path("widgets/centro_control/bluetooth_section.py"),
@@ -1550,7 +1705,29 @@ def install_bluetooth(root: Path) -> None:
         Path("widgets/centro_control/popup.py"),
         Path("widgets/barra/bluetooth.py"),
         Path("controllers/control_center.py"),
-    ):
+    )
+    if jugoo_has_aidycos_integration(root):
+        print("Se conserva el Bluetooth integrado (Carlos + teléfono/remoto de AidyCOS)", flush=True)
+        return
+    if qt_shell:
+        # Keep the integrated service, indicator and controller. The GTK popup
+        # imports the compatibility service module, so ship only its panel files.
+        legacy_gtk_only = {
+            Path("servicios/bluetooth/__init__.py"),
+            Path("servicios/bluetooth/service.py"),
+            Path("widgets/centro_control/bluetooth_section.py"),
+            Path("widgets/centro_control/views.py"),
+            Path("widgets/centro_control/popup.py"),
+        }
+        for relative in bluetooth_overlays:
+            if relative not in legacy_gtk_only:
+                continue
+            source = overlay / relative
+            if source.is_file():
+                install_overlay_file(source, root / "shell" / relative)
+        print("Se conservan el servicio, indicador y controlador Bluetooth integrados de Jugoo", flush=True)
+        return
+    for relative in bluetooth_overlays:
         source = overlay / relative
         if source.is_file():
             install_overlay_file(source, root / "shell" / relative)
@@ -1809,6 +1986,13 @@ def install_voice_commands(root: Path) -> None:
 
 def install_printers(root: Path) -> None:
     """Add Configuraciones → Impresoras (CUPS list + system-config-printer)."""
+    # This page is implemented for the old GTK settings stack. Do not create a
+    # partial page registration on the Qt/QML layout, which has no pages.py/pane.py.
+    legacy_pages = root / "shell/widgets/configuraciones/pages.py"
+    legacy_pane = root / "shell/widgets/configuraciones/pane.py"
+    if not legacy_pages.is_file() or not legacy_pane.is_file():
+        print("Aviso: se omite la página GTK de impresoras: este Jugoo usa ajustes Qt/QML", flush=True)
+        return
     overlay = Path(__file__).parent / "shell"
     for relative in (
         Path("servicios/impresoras/__init__.py"),
@@ -1985,6 +2169,9 @@ def install_session_menu_keyboard_focus(root: Path) -> None:
     An earlier sticky-until-enter patch left the menu stuck until Alt+F4 again.
     Ship full overlay copies so both fresh and sticky-broken installs recover.
     """
+    if (root / "shell/qt/runtime/app.py").is_file():
+        print("Se conservan los manejadores de popup Qt/QML de Jugoo", flush=True)
+        return
     overlay = Path(__file__).parent / "shell"
     popup_src = overlay / "popup_handle.py"
     power_src = overlay / "widgets/barra/power.py"
@@ -3118,6 +3305,7 @@ def main() -> None:
     install_quiet_relaunch(root)
     install_new_instance_on_other_desktops(root)
     install_strict_window_matching(root)
+    install_control_center_call_compat(root)
     install_desktop_icons(root)
     install_applications_menu(root)
     install_aidyc_autostart(root)
@@ -3148,6 +3336,8 @@ def main() -> None:
     install_battery(root)
     install_network_wifi(root)
     install_bluetooth(root)
+    install_qt_layer_shell_compat(root)
+    install_qt_bar_keyboard_cat_compat(root)
     install_voice_commands(root)
     install_printers(root)
     install_native_workspace_dispatch(root)
@@ -3194,6 +3384,11 @@ def main() -> None:
     install_low_ram_startup(root)
 
     overlay_shell = Path(__file__).parent / "shell"
+    qt_shell = (root / "shell/qt/runtime/app.py").is_file()
+    legacy_gtk_launcher_files = {
+        Path("controllers/applications.py"),
+        Path("widgets/aplicaciones/launcher.py"),
+    }
     for relative in (
         # Service helpers must ship with the controller: older Jugoo branches
         # lack revealed_retract_px and the shell crashes before the bar appears.
@@ -3210,6 +3405,12 @@ def main() -> None:
         # Enter opens the highlighted launcher app (search box + list selection).
         Path("widgets/aplicaciones/launcher.py"),
     ):
+        # The Qt/QML branch has its own controller and removed the GTK launcher.
+        # Copying the legacy overlay controller imports launcher.py, which in
+        # turn imports the deleted GTK settings pane and prevents Jugoo startup.
+        if qt_shell and relative in legacy_gtk_launcher_files:
+            print(f"Se conserva el módulo Qt/QML de Jugoo: {relative}", flush=True)
+            continue
         install_overlay_file(overlay_shell / relative, root / "shell" / relative)
 
     try_replace_once(

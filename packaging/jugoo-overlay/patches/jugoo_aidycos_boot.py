@@ -35,6 +35,17 @@ sys.path = [p for p in sys.path if Path(p).resolve() != OPT_JUGOO.resolve()]
 sys.path.insert(0, str(JUGOO_DIR))
 
 
+def _uses_qt_shell() -> bool:
+    """True when this checkout owns the Qt/QML settings and launcher surfaces."""
+    return (JUGOO_DIR / "shell/qt/runtime/app.py").is_file()
+
+
+def _has_aidycos_integration() -> bool:
+    """True for the Jugoo integration branch, which already ships AidyCOS's
+    icons.py merged with upstream (browser/Steam identity included)."""
+    return (JUGOO_DIR / "shell/hypr_compat.py").is_file()
+
+
 def _load_patch_module(module_name: str, path: Path, *, package: str) -> None:
     """Register ``path`` as ``module_name`` before Jugoo imports the stock file."""
     if not path.is_file():
@@ -51,6 +62,9 @@ def _load_patch_module(module_name: str, path: Path, *, package: str) -> None:
 
 def _apply_icons_patch() -> None:
     if not ICONS_PATCH.is_file():
+        return
+    if _has_aidycos_integration():
+        print("aidycos: se conserva icons.py integrado de Jugoo", flush=True)
         return
     import shell.icons as target
 
@@ -71,6 +85,9 @@ def _apply_icons_patch() -> None:
 
 def _apply_session_menu_patches() -> None:
     """Cancel/Esc session menu + short Alt+F4 grace (user-writable patches)."""
+    if _uses_qt_shell():
+        print("aidycos: se conservan los manejadores de popup Qt/QML", flush=True)
+        return
     import shell  # noqa: F401 — package must exist for relative imports
 
     _load_patch_module(
@@ -88,6 +105,9 @@ def _apply_session_menu_patches() -> None:
 
 def _apply_launcher_enter_patch() -> None:
     """Enter opens the highlighted app in the control-center launcher."""
+    if _uses_qt_shell():
+        print("aidycos: se conserva el lanzador Qt/QML de Jugoo", flush=True)
+        return
     import shell  # noqa: F401 — package must exist for relative imports
 
     importlib.import_module("shell.widgets.aplicaciones")
@@ -106,6 +126,10 @@ def _apply_workspace_icon_files() -> None:
     pill looks blank (or like empty orange slots). Painting the PNG/SVG from
     disk keeps those program icons visible.
     """
+    if _has_aidycos_integration():
+        # Upstream rewrote these GTK widgets; icons.py already maps AidyC apps.
+        print("aidycos: se omite _apply_workspace_icon_files en Jugoo integrado", flush=True)
+        return
     import gi
 
     gi.require_version("Gtk", "3.0")
@@ -153,6 +177,10 @@ def _apply_workspace_icon_click() -> None:
     action for it (``ventanas focus``: go to its desktop, restore if minimized,
     raise). Clicks on the dot or between icons still just switch desktop.
     """
+    if _has_aidycos_integration():
+        # Upstream rewrote these GTK widgets; icons.py already maps AidyC apps.
+        print("aidycos: se omite _apply_workspace_icon_click en Jugoo integrado", flush=True)
+        return
     import gi
 
     gi.require_version("Gtk", "3.0")
@@ -216,6 +244,10 @@ def _apply_active_window_icons() -> None:
     ⏮/⏭ paint as orange squares with a lone ▶ between them — the bar looks
     “broken”. Prefer on-disk Tango action PNGs (not only -symbolic names).
     """
+    if _has_aidycos_integration():
+        # Upstream rewrote these GTK widgets; icons.py already maps AidyC apps.
+        print("aidycos: se omite _apply_active_window_icons en Jugoo integrado", flush=True)
+        return
     import gi
 
     gi.require_version("Gtk", "3.0")

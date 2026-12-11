@@ -36,6 +36,12 @@ apt = [
   "pkexec",
   "polkitd",
   "python3-qrcode",
+  # Jugoo's Qt/QML process runs under the system Python. Debian splits PyQt6
+  # QML and Quick bindings into separate binary packages.
+  "python3-numpy",
+  "python3-pyqt6",
+  "python3-pyqt6.qtqml",
+  "python3-pyqt6.qtquick",
   "rfkill",
   "upower",
   "pipewire-audio",
@@ -47,6 +53,8 @@ apt = [
   "qml6-module-qtquick-controls",
   "qml6-module-qtquick-layouts",
   "qml6-module-qtquick-virtualkeyboard",
+  # Qt/QML panels and the interactive bar require this Wayland layer-shell module.
+  "qml6-module-org-kde-layershell",
   "sddm",
   "slurp",
   "synaptic",

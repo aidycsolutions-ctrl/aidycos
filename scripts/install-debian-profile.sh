@@ -415,7 +415,10 @@ install_jugoo() {
   jugoo_source="${staging_dir}/jugoo"
 
   if [[ -n "${source_dir}" ]]; then
-    if [[ ! -d "${source_dir}/.git" || ! -f "${source_dir}/shell/__main__.py" ]]; then
+    # Git worktrees store .git as a file pointing to the shared Git directory.
+    # Accept both regular clones (.git directory) and valid worktrees (.git file).
+    if [[ ! -e "${source_dir}/.git" || ! -f "${source_dir}/shell/__main__.py" ]] \
+      || ! git -C "${source_dir}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       echo "El checkout configurado de Jugoo no está disponible o no es válido: ${source_dir}" >&2
       echo "AidyCOS conserva ~/.config/jugoo y no la usará como reemplazo." >&2
       return 1
@@ -1316,6 +1319,7 @@ bind = SUPER, R, exec, jugoo action app-wheel
 bind = SUPER, E, exec, aidycexplorer
 bind = SUPER, G, exec, aidyship ui
 bind = SUPER, K, exec, aidycalc ui
+bind = SUPER SHIFT, J, exec, jugoo action restart
 bind = , Print, exec, ~/.local/bin/captura.sh
 bind = ALT, F4, exec, jugoo action session
 bind = SUPER ALT, F4, exec, ~/.config/hypr/scripts/confirmar-apagar
@@ -1397,6 +1401,9 @@ else
   grep -qF 'exec-once = /usr/local/bin/aidycos-numlock' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*(hyprpolkitagent|polkit-mate-authentication-agent-1)' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qF 'bind = SUPER SHIFT, U, exec, aidycos-update --check' "${HYPR_AIDYCOS_CONF}" || missing=1
+  grep -qF 'bind = SUPER SHIFT, J, exec, jugoo action restart' "${HYPR_AIDYCOS_CONF}" \
+    || grep -qF 'bind = SUPER SHIFT, J, exec, jugoo action restart' "${HYPR_CONF}" 2>/dev/null \
+    || missing=1
   grep -qF 'bind = SUPER, G, exec, aidyship ui' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qE 'bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*K,[[:space:]]*exec,.*aidycalc' "${HYPR_AIDYCOS_CONF}" || missing=1
   grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*dbus-update-activation-environment' "${HYPR_AIDYCOS_CONF}" \
@@ -1480,6 +1487,10 @@ EOF
     fi
     if ! grep -qF 'bind = SUPER SHIFT, U, exec, aidycos-update --check' "${HYPR_AIDYCOS_CONF}"; then
       printf 'bind = SUPER SHIFT, U, exec, aidycos-update --check\n' >>"${HYPR_AIDYCOS_CONF}"
+    fi
+    if ! grep -qF 'bind = SUPER SHIFT, J, exec, jugoo action restart' "${HYPR_AIDYCOS_CONF}" \
+       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qF 'bind = SUPER SHIFT, J, exec, jugoo action restart' "${HYPR_CONF}"; }; then
+      printf 'bind = SUPER SHIFT, J, exec, jugoo action restart\n' >>"${HYPR_AIDYCOS_CONF}"
     fi
     if ! grep -qF 'bind = SUPER, G, exec, aidyship ui' "${HYPR_AIDYCOS_CONF}"; then
       printf 'bind = SUPER, G, exec, aidyship ui\n' >>"${HYPR_AIDYCOS_CONF}"
