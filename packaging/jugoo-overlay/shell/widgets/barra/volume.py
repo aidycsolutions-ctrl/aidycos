@@ -75,14 +75,35 @@ class VolumeWidget(ShellModule):
             -1,
         )
 
+        self._slider_revealer = Gtk.Revealer()
+        self._slider_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
+        self._slider_revealer.set_transition_duration(140)
+        self._slider_revealer.set_reveal_child(False)
+        self._slider_revealer.add(self._slider)
+
         self.pack_start(self._mute, False, False, 0)
-        self.pack_start(self._slider, False, False, 0)
+        self.pack_start(self._slider_revealer, False, False, 0)
         self.set_tooltip_text(_volume_tooltip(self._state))
-        self.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+        self.add_events(
+            Gdk.EventMask.SCROLL_MASK
+            | Gdk.EventMask.SMOOTH_SCROLL_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
         self.connect("scroll-event", self._on_scroll)
+        self.connect("enter-notify-event", self._on_pointer_enter)
+        self.connect("leave-notify-event", self._on_pointer_leave)
         self._event_bus.subscribe(AUDIO_CHANGED, self._on_audio_changed)
         self.connect("destroy", self._on_destroy)
         GLib.idle_add(self._apply_state, self._state)
+
+    def _on_pointer_enter(self, _widget: Gtk.Widget, _event: Gdk.EventCrossing) -> bool:
+        self._slider_revealer.set_reveal_child(True)
+        return False
+
+    def _on_pointer_leave(self, _widget: Gtk.Widget, _event: Gdk.EventCrossing) -> bool:
+        self._slider_revealer.set_reveal_child(False)
+        return False
 
     def _on_destroy(self, *_args) -> None:
         self._event_bus.unsubscribe(AUDIO_CHANGED, self._on_audio_changed)
