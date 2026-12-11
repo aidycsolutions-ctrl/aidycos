@@ -378,8 +378,8 @@ install_jugoo() {
   local jugoo_source
   local staging_dir
   local source_dir="${AIDYCOS_JUGOO_SOURCE:-}"
-  # Wallpaper + atajos + iconos viven en esta rama hasta fusionarse en main.
-  local jugoo_ref="${AIDYCOS_JUGOO_REF:-feature/atajos-aidyc-escritorio}"
+  # La integración de AidyCOS con Jugoo está publicada en main.
+  local jugoo_ref="${AIDYCOS_JUGOO_REF:-main}"
   local data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
   local jugoo_stamp_file="${data_home}/aidycos/jugoo-deploy-stamp"
   local jugoo_stamp=""
