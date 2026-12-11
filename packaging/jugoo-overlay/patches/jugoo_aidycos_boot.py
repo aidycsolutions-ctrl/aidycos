@@ -176,11 +176,11 @@ def _apply_workspace_icon_click() -> None:
     under the pointer when the button is clicked and send the taskbar "focus"
     action for it (``ventanas focus``: go to its desktop, restore if minimized,
     raise). Clicks on the dot or between icons still just switch desktop.
+
+    The integrated Jugoo branch still uses this GTK workspace strip, even though
+    its launcher and settings surfaces use Qt/QML. Keep this hit-test enabled
+    there so clicks on an app icon do not fall through to the workspace button.
     """
-    if _has_aidycos_integration():
-        # Upstream rewrote these GTK widgets; icons.py already maps AidyC apps.
-        print("aidycos: se omite _apply_workspace_icon_click en Jugoo integrado", flush=True)
-        return
     import gi
 
     gi.require_version("Gtk", "3.0")
