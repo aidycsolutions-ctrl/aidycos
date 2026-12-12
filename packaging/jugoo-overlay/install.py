@@ -320,6 +320,54 @@ def install_qt_bar_keyboard_cat_compat(root: Path) -> None:
     )
 
 
+QT_BAR_EVENT_KINDS_OLD = (
+    '        if kind not in {"layout", "click", "enter", "leave", "reorder", "scroll", '
+    '"menu_open", "menu_activate", "menu_close", "menu_geometry"}:\n'
+)
+QT_BAR_EVENT_KINDS_NEW = (
+    '        if kind not in {"layout", "click", "enter", "leave", "reorder", "scroll", '
+    '"window_icon", "menu_open", "menu_activate", "menu_close", "menu_geometry"}:\n'
+)
+QT_BAR_TARGET_CHECK = (
+    '            if not isinstance(payload.get("target"), str):\n'
+    '                raise BridgeError("invalid bar target")\n'
+)
+QT_BAR_WINDOW_ADDRESS_CHECK = (
+    '            if kind == "window_icon" and (\n'
+    '                not isinstance(payload.get("address"), str)\n'
+    '                or not 0 < len(payload["address"]) <= 64\n'
+    '            ):\n'
+    '                raise BridgeError("invalid bar window address")\n'
+)
+
+
+def install_qt_bar_window_icon_event(root: Path) -> None:
+    """Let the Qt bar send taskbar icon clicks (``window_icon``) to the host.
+
+    WorkspaceStrip.qml sends ``bar.send("window_icon", ...)`` when a program
+    icon is clicked, and QtBarHost.handle() focuses that window, but the bridge
+    validator only accepted layout/click/enter/... kinds. The Qt client raised
+    BridgeError while encoding, dropped the socket and reconnected: the whole
+    bar reloaded (it looks like Jugoo restarting) and the window never got
+    focus.
+    """
+    protocol = root / "shell/qt/bridge/protocol.py"
+    if not protocol.is_file():
+        return
+    try_replace_once(
+        protocol,
+        QT_BAR_EVENT_KINDS_OLD,
+        QT_BAR_EVENT_KINDS_NEW,
+        "aceptar clics de iconos de ventana en la barra Qt",
+    )
+    try_replace_once(
+        protocol,
+        QT_BAR_TARGET_CHECK,
+        QT_BAR_TARGET_CHECK + QT_BAR_WINDOW_ADDRESS_CHECK,
+        "validar la dirección de ventana de la barra Qt",
+    )
+
+
 def install_control_center_call_compat(root: Path) -> None:
     """Match legacy app calls when the GTK Bluetooth controller overlay is used."""
     if (root / "shell/qt/runtime/app.py").is_file():
@@ -3341,6 +3389,7 @@ def main() -> None:
     install_bluetooth(root)
     install_qt_layer_shell_compat(root)
     install_qt_bar_keyboard_cat_compat(root)
+    install_qt_bar_window_icon_event(root)
     install_voice_commands(root)
     install_printers(root)
     install_native_workspace_dispatch(root)
