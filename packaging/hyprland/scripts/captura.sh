@@ -77,7 +77,7 @@ record_video() {
     zenity --error --title="Grabación de pantalla" --text="Falta wf-recorder. Instala las actualizaciones de AidyCOS e inténtalo de nuevo." || true
     return 1
   }
-  local geometry outfile options audio camera device recorder_pid bubble_pid=""
+  local geometry outfile options audio camera device recorder_pid bubble_pid="" rec_log
   local area_choice
   area_choice="$(zenity --list --radiolist --title="Grabar video" --text="Elige el área de grabación" \
     --column="" --column="Área" TRUE "Toda la pantalla" FALSE "Seleccionar región" --hide-header --width=360 --height=220)" || return 0
@@ -121,20 +121,43 @@ record_video() {
     # Give the floating preview a moment to open before the first frame is captured.
     sleep 0.8
   fi
-  "${cmd[@]}" &
+  rec_log="$(mktemp --suffix=.log)"
+  "${cmd[@]}" >"${rec_log}" 2>&1 &
   recorder_pid=$!
-  sleep 0.7
-  if ! kill -0 "${recorder_pid}" 2>/dev/null; then
+  local recorder_ready=0
+  for _ in $(seq 1 30); do
+    if ! kill -0 "${recorder_pid}" 2>/dev/null; then break; fi
+    if [[ -s "${outfile}" ]]; then recorder_ready=1; break; fi
+    sleep 0.2
+  done
+  if [[ "${recorder_ready}" != 1 ]]; then
+    kill -INT "${recorder_pid}" 2>/dev/null || true
     wait "${recorder_pid}" || true
     [[ -n "${bubble_pid}" ]] && kill "${bubble_pid}" 2>/dev/null || true
-    zenity --error --title="Grabación de pantalla" --text="No se pudo iniciar la grabación. Revisa que Hyprland y wf-recorder estén disponibles." || true
+    local error_text
+    error_text="$(tail -n 12 "${rec_log}" 2>/dev/null || true)"
+    rm -f "${rec_log}"
+    zenity --error --title="No se inició la grabación" \
+      --text="$(printf 'wf-recorder no pudo iniciar la captura.\n\n%s' "${error_text:-No se recibió video del compositor. Comprueba que estás en Hyprland.}")" \
+      --width=520 || true
     return 1
   fi
-  zenity --info --title="Grabación en curso" --text="Grabando pantalla. Pulsa el botón cuando quieras detener y guardar el video." \
+  zenity --info --title="🔴 Grabando pantalla" \
+    --text="$(printf '🔴 GRABANDO\n\nLa grabación está activa.\nDestino: %s\n\nPulsa el botón para detener y guardar el video.' "${outfile}")" \
     --ok-label="Detener y guardar" --width=420 || true
   kill -INT "${recorder_pid}" 2>/dev/null || true
   wait "${recorder_pid}" || true
   if [[ -n "${bubble_pid}" ]]; then kill "${bubble_pid}" 2>/dev/null || true; wait "${bubble_pid}" 2>/dev/null || true; fi
+  if [[ ! -s "${outfile}" ]]; then
+    local error_text
+    error_text="$(tail -n 12 "${rec_log}" 2>/dev/null || true)"
+    rm -f "${rec_log}"
+    zenity --error --title="No se guardó el video" \
+      --text="$(printf 'La grabación terminó sin datos de video.\n\n%s' "${error_text:-Revisa la configuración de wf-recorder y vuelve a intentarlo.}")" \
+      --width=520 || true
+    return 1
+  fi
+  rm -f "${rec_log}"
   zenity --notification --text="Video guardado en $(basename "${outfile}")" || true
 }
 
