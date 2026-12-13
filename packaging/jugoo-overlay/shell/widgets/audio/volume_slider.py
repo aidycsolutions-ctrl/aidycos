@@ -53,7 +53,11 @@ class VolumeSlider(Gtk.Box):
 
         self._scale.connect("button-press-event", self._on_button_press)
         self._scale.connect("button-release-event", self._on_button_release)
-        self._scale.connect("change-value", self._on_change_value)
+        # Gtk.Range emits value-changed after pointer, touch, keyboard, and
+        # accessibility input. Listening to change-value only covers the
+        # action signal and can leave the visible scale disconnected from
+        # actual pointer drags on some GTK builds.
+        self._scale.connect("value-changed", self._on_value_changed)
         self.connect("unmap", self._on_unmap)
         self.connect("destroy", self._on_destroy)
 
@@ -93,16 +97,10 @@ class VolumeSlider(Gtk.Box):
     def _on_destroy(self, *_args) -> None:
         self._is_alive = False
 
-    def _on_change_value(
-        self,
-        _scale: Gtk.Scale,
-        _scroll: Gtk.ScrollType,
-        value: float,
-    ) -> bool:
+    def _on_value_changed(self, scale: Gtk.Scale) -> None:
         if self._updating_programmatically:
-            return False
+            return
         event = Gtk.get_current_event()
         if event is not None and (event.state & Gdk.ModifierType.BUTTON1_MASK):
             self._is_dragging = True
-        self.emit("volume-changed", max(0.0, min(1.0, value)))
-        return False
+        self.emit("volume-changed", max(0.0, min(1.0, scale.get_value())))

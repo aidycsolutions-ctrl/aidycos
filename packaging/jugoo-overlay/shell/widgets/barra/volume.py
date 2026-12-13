@@ -102,6 +102,11 @@ class VolumeWidget(ShellModule):
         return False
 
     def _on_pointer_leave(self, _widget: Gtk.Widget, _event: Gdk.EventCrossing) -> bool:
+        # Moving from the mute button into the revealed slider crosses child
+        # windows but stays inside this widget. Do not collapse the revealer
+        # during that transition or the slider is visible but impossible to use.
+        if _event.detail == Gdk.NotifyType.INFERIOR:
+            return False
         self._slider_revealer.set_reveal_child(False)
         return False
 
