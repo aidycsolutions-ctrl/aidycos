@@ -1,0 +1,7 @@
+The bundled Adwaita icon artwork in this directory is from the GNOME Project.
+It is available under CC-BY-SA-3.0 or LGPL-3.0. Source: Debian's
+adwaita-icon-theme package (https://download.gnome.org/sources/adwaita-icon-theme/).
+
+When attributing the artwork, "GNOME Project" is sufficient. The complete
+license texts are available at https://creativecommons.org/licenses/by-sa/3.0/
+and https://www.gnu.org/licenses/lgpl-3.0.html.

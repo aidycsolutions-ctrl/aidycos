@@ -72,6 +72,79 @@ choose_mode() {
   fi
 }
 
+record_video() {
+  command -v wf-recorder >/dev/null 2>&1 || {
+    zenity --error --title="Grabación de pantalla" --text="Falta wf-recorder. Instala las actualizaciones de AidyCOS e inténtalo de nuevo." || true
+    return 1
+  }
+  local geometry outfile options audio camera device recorder_pid bubble_pid=""
+  local area_choice
+  area_choice="$(zenity --list --radiolist --title="Grabar video" --text="Elige el área de grabación" \
+    --column="" --column="Área" TRUE "Toda la pantalla" FALSE "Seleccionar región" --hide-header --width=360 --height=220)" || return 0
+  if [[ "${area_choice}" == "Seleccionar región" ]]; then
+    geometry="$(slurp)" || return 0
+  else
+    geometry=""
+  fi
+
+  local -a devices=()
+  shopt -s nullglob
+  devices=(/dev/video*)
+  shopt -u nullglob
+  local -a form_args=(--forms --title="Opciones de grabación" --text="Configura el audio y la cámara"
+    --add-checkbox="Grabar audio (entrada predeterminada)")
+  if ((${#devices[@]})); then form_args+=(--add-checkbox="Usar cámara en círculo flotante"); fi
+  options="$(zenity "${form_args[@]}" --width=420)" || return 0
+  IFS='|' read -r audio camera <<<"${options}"
+  if [[ "${camera}" == TRUE && ${#devices[@]} -gt 0 ]]; then
+    local -a rows=()
+    for device in "${devices[@]}"; do rows+=(FALSE "${device}"); done
+    # Select the first available camera by default.
+    rows[0]=TRUE
+    device="$(zenity --list --radiolist --title="Seleccionar cámara" --text="Elige la cámara" \
+      --column="" --column="Dispositivo" "${rows[@]}" --hide-header --width=360 --height=260)" || return 0
+    [[ -n "${device}" ]] || return 0
+  fi
+
+  mkdir -p "${HOME}/Videos"
+  outfile="$(zenity --file-selection --save --confirm-overwrite --title="Guardar grabación" \
+    --filename="${HOME}/Videos/grabacion-$(date +%Y-%m-%d_%H-%M-%S).mp4")" || return 0
+  [[ "${outfile}" == *.mp4 ]] || outfile="${outfile}.mp4"
+  mkdir -p "$(dirname "${outfile}")"
+  local -a cmd=(wf-recorder --file "${outfile}")
+  [[ -n "${geometry}" ]] && cmd+=(--geometry "${geometry}")
+  [[ "${audio}" == TRUE ]] && cmd+=(--audio)
+
+  if [[ "${camera}" == TRUE && -n "${device:-}" ]]; then
+    python3 "$(dirname "$0")/camera_bubble.py" "${device}" &
+    bubble_pid=$!
+    # Give the floating preview a moment to open before the first frame is captured.
+    sleep 0.8
+  fi
+  "${cmd[@]}" &
+  recorder_pid=$!
+  sleep 0.7
+  if ! kill -0 "${recorder_pid}" 2>/dev/null; then
+    wait "${recorder_pid}" || true
+    [[ -n "${bubble_pid}" ]] && kill "${bubble_pid}" 2>/dev/null || true
+    zenity --error --title="Grabación de pantalla" --text="No se pudo iniciar la grabación. Revisa que Hyprland y wf-recorder estén disponibles." || true
+    return 1
+  fi
+  zenity --info --title="Grabación en curso" --text="Grabando pantalla. Pulsa el botón cuando quieras detener y guardar el video." \
+    --ok-label="Detener y guardar" --width=420 || true
+  kill -INT "${recorder_pid}" 2>/dev/null || true
+  wait "${recorder_pid}" || true
+  if [[ -n "${bubble_pid}" ]]; then kill "${bubble_pid}" 2>/dev/null || true; wait "${bubble_pid}" 2>/dev/null || true; fi
+  zenity --notification --text="Video guardado en $(basename "${outfile}")" || true
+}
+
+action="$(zenity --list --radiolist --title="Captura de pantalla" --text="¿Qué quieres hacer?" \
+  --column="" --column="Acción" TRUE "Capturar pantalla" FALSE "Grabar video" --hide-header --width=380 --height=220)" || exit 0
+if [[ "${action}" == "Grabar video" ]]; then
+  record_video
+  exit 0
+fi
+
 mode="$(choose_mode)" || exit 0
 wait_dialog_gone
 

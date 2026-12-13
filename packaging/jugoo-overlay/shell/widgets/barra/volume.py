@@ -10,6 +10,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
 
 from ... import config as shell_config
+from ...bar_icons import set_bar_icon
 from ...eventbus import EventBus
 from ...models import AudioSnapshot, SystemVolumeState
 from ...servicios.audio.audio import AUDIO_CHANGED, AudioService
@@ -60,11 +61,12 @@ class VolumeWidget(ShellModule):
         self._mute.set_relief(Gtk.ReliefStyle.NONE)
         self._mute.get_style_context().add_class("volume-mute-button")
         self._mute.set_can_focus(False)
-        self._icon = Gtk.Image.new_from_icon_name(
+        self._icon = Gtk.Image()
+        set_bar_icon(
+            self._icon,
             _volume_icon_name(self._state),
-            Gtk.IconSize.MENU,
+            int(getattr(shell_config, "VOLUME_BAR_ICON_SIZE", 16)),
         )
-        self._icon.set_pixel_size(int(getattr(shell_config, "VOLUME_BAR_ICON_SIZE", 16)))
         self._mute.add(self._icon)
         self._mute.connect("clicked", self._on_mute_clicked)
 
@@ -119,8 +121,11 @@ class VolumeWidget(ShellModule):
 
     def _apply_state(self, state: SystemVolumeState | None) -> bool:
         self._state = state
-        self._icon.set_from_icon_name(_volume_icon_name(state), Gtk.IconSize.MENU)
-        self._icon.set_pixel_size(int(getattr(shell_config, "VOLUME_BAR_ICON_SIZE", 16)))
+        set_bar_icon(
+            self._icon,
+            _volume_icon_name(state),
+            int(getattr(shell_config, "VOLUME_BAR_ICON_SIZE", 16)),
+        )
         if state is not None and not self._slider.is_dragging:
             self._slider.set_volume(0.0 if state.is_muted else state.volume)
         self.set_tooltip_text(_volume_tooltip(state))

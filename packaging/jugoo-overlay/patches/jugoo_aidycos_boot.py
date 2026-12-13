@@ -119,26 +119,16 @@ def _apply_launcher_enter_patch() -> None:
 
 
 def _apply_workspace_icon_files() -> None:
-    """Draw the center workspace-pill program icons from files.
-
-    That center pill is what should show Chrome/Cursor/OnlyOffice. After
-    ``Reiniciar Jugoo`` on Yurle, GTK theme lookup often returns empty and the
-    pill looks blank (or like empty orange slots). Painting the PNG/SVG from
-    disk keeps those program icons visible.
-    """
-    if _has_aidycos_integration():
-        # Upstream rewrote these GTK widgets; icons.py already maps AidyC apps.
-        print("aidycos: se omite _apply_workspace_icon_files en Jugoo integrado", flush=True)
-        return
+    """Paint workspace task icons through AidyCOS's fixed icon theme."""
     import gi
 
     gi.require_version("Gtk", "3.0")
     from gi.repository import GLib, Gtk
 
-    import shell.icons as icons
+    import shell.bar_icons as bar_icons
     import shell.widgets.barra.workspace as workspace
 
-    paint = icons.configure_workspace_icon
+    paint = bar_icons.set_bar_icon
     original = workspace.WorkspaceApplicationIcon.__init__
 
     def __init__(self, window, icon_name: str, focused: bool, *args, **kwargs) -> None:
@@ -238,27 +228,17 @@ def _apply_workspace_icon_click() -> None:
 
 
 def _apply_active_window_icons() -> None:
-    """Avoid emoji tofu and blank app icons in the left active-window block.
-
-    After ``Reiniciar Jugoo`` on Yurle the color-emoji font is not ready yet, so
-    ⏮/⏭ paint as orange squares with a lone ▶ between them — the bar looks
-    “broken”. Prefer on-disk Tango action PNGs (not only -symbolic names).
-    """
-    if _has_aidycos_integration():
-        # Upstream rewrote these GTK widgets; icons.py already maps AidyC apps.
-        print("aidycos: se omite _apply_active_window_icons en Jugoo integrado", flush=True)
-        return
+    """Use AidyCOS's selected icon theme for active apps and media controls."""
     import gi
 
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk
 
-    import shell.icons as icons
+    import shell.bar_icons as bar_icons
     import shell.widgets.barra.active_window as active_window
 
-    paint = icons.configure_workspace_icon
-    # Prefer names that resolve to real PNG/SVG files under actions/, so a cold
-    # GTK IconTheme on Yurle cannot blank the transport controls.
+    paint = bar_icons.set_bar_icon
+    # These action names resolve through AidyCOS's inherited Adwaita assets.
     transport_icons = {
         "prev": "media-skip-backward",
         "play": "media-playback-start",

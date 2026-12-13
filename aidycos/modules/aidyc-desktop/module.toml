@@ -22,6 +22,11 @@ apt = [
   "gir1.2-gtklayershell-0.1",
   "foot",
   "grim",
+  # Wayland desktop video capture plus a lightweight webcam bubble preview.
+  "wf-recorder",
+  "gstreamer1.0-plugins-good",
+  "gir1.2-gstreamer-1.0",
+  "python3-gst-1.0",
   "fonts-noto-color-emoji",
   "git",
   "hicolor-icon-theme",

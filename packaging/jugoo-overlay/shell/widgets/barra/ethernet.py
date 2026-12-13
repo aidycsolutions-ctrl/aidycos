@@ -10,6 +10,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
 
 from ...config import NETWORK_ICON_SIZE
+from ...bar_icons import set_bar_icon
 from ...eventbus import EventBus
 from ...models import NetworkSnapshot
 from ...servicios.red.network import (
@@ -45,12 +46,9 @@ class EthernetWidget(ShellModule):
         self._button.get_style_context().add_class("ethernet-button")
         self._button.connect("button-press-event", self._on_button_press)
 
-        self._icon = Gtk.Image.new_from_icon_name(
-            "network-wired-disconnected-symbolic",
-            Gtk.IconSize.MENU,
-        )
+        self._icon = Gtk.Image()
         self._icon.get_style_context().add_class("ethernet-icon")
-        self._icon.set_pixel_size(NETWORK_ICON_SIZE)
+        set_bar_icon(self._icon, "network-wired-disconnected-symbolic", NETWORK_ICON_SIZE)
         self._button.add(self._icon)
         self.pack_start(self._button, False, False, 0)
 
@@ -71,8 +69,7 @@ class EthernetWidget(ShellModule):
     def _apply_snapshot(self, snapshot: NetworkSnapshot) -> bool:
         self._snapshot = snapshot
         icon_name = network_bar_icon_name(snapshot)
-        self._icon.set_from_icon_name(icon_name, Gtk.IconSize.MENU)
-        self._icon.set_pixel_size(NETWORK_ICON_SIZE)
+        set_bar_icon(self._icon, icon_name, NETWORK_ICON_SIZE)
         self._button.set_tooltip_text(build_network_bar_tooltip(snapshot))
         self._apply_visual_state(network_bar_visual_state(snapshot))
         self.show_all()

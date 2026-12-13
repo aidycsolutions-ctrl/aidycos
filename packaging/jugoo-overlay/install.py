@@ -747,6 +747,15 @@ def install_overlay_file(source: Path, destination: Path) -> None:
     shutil.copy2(source, destination)
 
 
+def install_bar_icon_assets(root: Path) -> None:
+    """Ship the AidyCOS bar icon set with Jugoo instead of relying on GTK themes."""
+    source = Path(__file__).parent / "shell/assets/bar-icons"
+    destination = root / "shell/assets/bar-icons"
+    if not source.is_dir():
+        raise SystemExit(f"Faltan los iconos empaquetados de AidyCOS: {source}")
+    shutil.copytree(source, destination, dirs_exist_ok=True)
+
+
 ASSISTANT_CHAT_CSS_MARKER = "/* AidyCOS: Jugoo assistant card as chat bubbles"
 DESKTOP_LAYER_LAST_MARKER = "/* AidyCOS: force transparent desktop layer over wallpaper"
 
@@ -3398,6 +3407,17 @@ def main() -> None:
     install_assistant_chat(root)
     install_notification_chat(root)
 
+    # Qt/QML bar owns the visible volume slider on current Jugoo checkouts.
+    # QQuick Slider emits `moved` for user input; keying delivery off `pressed`
+    # can silently drop the value change on touch/drag paths.
+    qt_bar = root / "shell/qt/qml/BarWindow.qml"
+    try_replace_once(
+        qt_bar,
+        '                        onValueChanged: if (pressed) win.send("volume", "sound", 1, sound.rect(), {value: Math.round(value)})\n',
+        '                        onMoved: win.send("volume", "sound", 1, sound.rect(), {value: Math.round(value)})\n',
+        "conectar el deslizador de volumen de la barra Qt",
+    )
+
     # Do not show the Jugoo assistant card for the empty-board briefing.
     briefing = root / "shell/servicios/tareas/briefing.py"
     if briefing.is_file():
@@ -3450,6 +3470,7 @@ def main() -> None:
         # Keep the modern network_bar_icon_name widget (not the old "always LAN"
         # ethernet-only indicator) so Wi-Fi shows correctly after overlay.
         Path("icons.py"),
+        Path("bar_icons.py"),
         Path("user_icon_paths.py"),
         Path("widgets/barra/ethernet.py"),
         Path("widgets/barra/volume.py"),
@@ -3464,6 +3485,8 @@ def main() -> None:
             print(f"Se conserva el módulo Qt/QML de Jugoo: {relative}", flush=True)
             continue
         install_overlay_file(overlay_shell / relative, root / "shell" / relative)
+
+    install_bar_icon_assets(root)
 
     try_replace_once(
         app,

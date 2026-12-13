@@ -737,6 +737,14 @@ for pkg in librsvg2-common gvfs-fuse python3-gi-cairo; do
     sudo apt-get install -y --no-install-recommends "${pkg}"
   fi
 done
+aidycos_icon_source="${ROOT}/packaging/jugoo-overlay/shell/assets/bar-icons"
+if [[ ! -f "${aidycos_icon_source}/index.theme" ]]; then
+  echo "Falta el tema de iconos empaquetado por AidyCOS: ${aidycos_icon_source}" >&2
+  exit 1
+fi
+sudo install -d -m 0755 /usr/share/icons/AidyCOS
+sudo cp -a "${aidycos_icon_source}/." /usr/share/icons/AidyCOS/
+refresh_icon_cache sudo /usr/share/icons/AidyCOS
 # Wallpaper UI (Configuración → Tema → Escritorio) needs swaybg on Wayland.
 if ! command -v swaybg >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends swaybg
@@ -770,7 +778,7 @@ ensure_gtk_setting() {
   fi
 }
 for gtk_settings in "${GTK3_SETTINGS}" "${GTK4_SETTINGS}"; do
-  ensure_gtk_setting "${gtk_settings}" "gtk-icon-theme-name" "Adwaita"
+  ensure_gtk_setting "${gtk_settings}" "gtk-icon-theme-name" "AidyCOS"
   ensure_gtk_setting "${gtk_settings}" "gtk-theme-name" "Adwaita"
   ensure_gtk_setting "${gtk_settings}" "gtk-decoration-layout" "icon:minimize,maximize,close"
 done
@@ -1255,6 +1263,7 @@ if [[ ! -e "${CAPTURE_SCRIPT}" ]] || ! cmp -s "${ROOT}/packaging/hyprland/script
   fi
   install -m 0755 "${ROOT}/packaging/hyprland/scripts/captura.sh" "${CAPTURE_SCRIPT}"
 fi
+install -m 0755 "${ROOT}/packaging/hyprland/scripts/camera_bubble.py" "$(dirname "${CAPTURE_SCRIPT}")/camera_bubble.py"
 install -m 0755 "${ROOT}/packaging/hyprland/scripts/ventanas" "${HYPR_DIR}/scripts/ventanas"
 install -m 0644 "${ROOT}/packaging/hyprland/scripts/ventanas.py" "${HYPR_DIR}/scripts/ventanas.py"
 install -m 0644 "${ROOT}/packaging/hyprland/scripts/decoraciones.py" "${HYPR_DIR}/scripts/decoraciones.py"

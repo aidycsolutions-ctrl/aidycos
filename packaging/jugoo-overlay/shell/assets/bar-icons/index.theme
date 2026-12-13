@@ -1,0 +1,19 @@
+[Icon Theme]
+Name=AidyCOS
+Comment=AidyCOS GTK icon theme
+Inherits=Adwaita,hicolor
+Directories=symbolic/status,scalable/mimetypes
+
+[symbolic/status]
+Size=16
+Context=Status
+Type=Scalable
+MinSize=16
+MaxSize=64
+
+[scalable/mimetypes]
+Size=48
+Context=MimeTypes
+Type=Scalable
+MinSize=16
+MaxSize=128
