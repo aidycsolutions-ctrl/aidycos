@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -109,6 +112,52 @@ rm -f "$LOCK"
             text.index("if network_profile_current; then"),
             text.rindex("run_root systemctl restart NetworkManager.service"),
         )
+
+    def test_update_restarts_running_bar_after_jugoo_deploy(self) -> None:
+        # The bar keeps its imported modules: without a restart a deployed
+        # /opt/aidyc/jugoo only showed up after Super+Shift+J or a new session.
+        text = INSTALLER.read_text(encoding="utf-8")
+        self.assertLess(
+            text.index('sudo python3 "${ROOT}/scripts/deploy-jugoo.py"'),
+            text.index("  JUGOO_CHANGED=1\n  trap - RETURN"),
+        )
+        self.assertLess(text.index("\nreload_hypr_windows\n"), text.index("\nrestart_jugoo_shell\n"))
+        self.assertLess(text.index("\ninstall_jugoo\n"), text.index("\nrestart_jugoo_shell\n"))
+
+        start = text.index("restart_jugoo_shell() {")
+        end = text.index("\n}\n", start) + 3
+        function = text[start:end]
+
+        def run(changed: str, owned: str) -> list[str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                bin_dir = Path(tmp)
+                calls = bin_dir / "calls"
+                for name, body in (
+                    ("systemctl", 'echo "systemctl $*" >>"$CALLS"'),
+                    (
+                        "gdbus",
+                        'echo "gdbus $*" >>"$CALLS"\n'
+                        'case "$*" in *NameHasOwner*) echo "($OWNED,)";; esac',
+                    ),
+                ):
+                    tool = bin_dir / name
+                    tool.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                    tool.chmod(0o755)
+                script = f"set -euo pipefail\n{function}\nJUGOO_CHANGED={changed}\nrestart_jugoo_shell\n"
+                subprocess.run(
+                    ["bash", "-c", script],
+                    check=True,
+                    capture_output=True,
+                    env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CALLS": str(calls), "OWNED": owned},
+                )
+                return calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+
+        self.assertEqual(run("0", "true"), [])
+        idle = run("1", "false")
+        self.assertIn("systemctl --user try-restart jugoo-task-watcher.service", idle)
+        self.assertFalse(any("Activate" in line for line in idle))
+        running = run("1", "true")
+        self.assertTrue(any("org.gtk.Actions.Activate restart" in line for line in running))
 
     def test_plugins_do_not_reload_when_already_built(self) -> None:
         for path in (HYPRBARS, CSD):
