@@ -42,6 +42,24 @@ class UpdateFastPathTests(unittest.TestCase):
         self.assertNotIn("hyprctl dispatch exec", text)
         self.assertNotIn("Pulsa Enter para cerrar", text)
 
+    def test_updater_notices_jugoo_only_pushes(self) -> None:
+        updater = UPDATER.read_text(encoding="utf-8")
+        installer = INSTALLER.read_text(encoding="utf-8")
+        # Same repo, branch override and stamp file the profile uses to deploy Jugoo.
+        self.assertIn('JUGOO_REPO="aidycsolutions-ctrl/jugoo"', updater)
+        self.assertIn("https://github.com/aidycsolutions-ctrl/jugoo.git", installer)
+        self.assertIn("AIDYCOS_JUGOO_REF:-main", updater)
+        self.assertIn("AIDYCOS_JUGOO_REF:-main", installer)
+        self.assertIn("aidycos/jugoo-deploy-stamp", updater)
+        self.assertIn("aidycos/jugoo-deploy-stamp", installer)
+        # The installer stamps "<jugoo sha> <overlay hash>"; the updater reads field 1.
+        self.assertIn('jugoo_stamp="${remote_sha} ${overlay_hash}"', installer)
+        self.assertIn("git ls-remote --heads", updater)
+        # "Up to date" only when neither AidyCOS nor Jugoo moved.
+        self.assertLess(updater.index("jugoo_changed=1"), updater.index("AidyCOS está actualizado"))
+        self.assertIn('"${aidycos_changed}" != 1 && "${jugoo_changed}" != 1', updater)
+        self.assertIn("barra Jugoo disponible", updater)
+
     def test_update_question_accepts_enter_as_yes(self) -> None:
         text = UPDATER.read_text(encoding="utf-8")
         self.assertIn('dialog.set_buttons(["_No", "_Sí"])', text)

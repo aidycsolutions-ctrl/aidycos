@@ -5,6 +5,10 @@ REPO="aidycsolutions-ctrl/aidycos"
 BRANCH="main"
 DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
 MARKER="${DATA_HOME}/aidycos/github-commit"
+# Jugoo vive en su propio repo; el perfil lo instala y deja aquí el commit desplegado.
+JUGOO_REPO="aidycsolutions-ctrl/jugoo"
+JUGOO_REF="${AIDYCOS_JUGOO_REF:-main}"
+JUGOO_STAMP="${DATA_HOME}/aidycos/jugoo-deploy-stamp"
 LOCK="${DATA_HOME}/aidycos/update-check.lock"
 ACTION="${1:---check}"
 
@@ -231,7 +235,22 @@ if [[ -z "${latest}" ]]; then
   notify_error "GitHub no devolvió el identificador de la versión actual."
   exit 1
 fi
-if [[ "${latest}" == "${current}" ]]; then
+# Jugoo: un push solo al repo de Jugoo también cuenta como actualización.
+# Sin red o sin sello de despliegue no se bloquea nada: solo se ignora Jugoo.
+jugoo_latest="$(
+  timeout 20 git ls-remote --heads "https://github.com/${JUGOO_REPO}.git" "refs/heads/${JUGOO_REF}" 2>/dev/null \
+    | awk 'NR==1 {print $1}'
+)" || jugoo_latest=""
+jugoo_current=""
+[[ ! -r "${JUGOO_STAMP}" ]] || jugoo_current="$(awk 'NR==1 {print $1}' "${JUGOO_STAMP}")"
+jugoo_changed=0
+if [[ -n "${jugoo_latest}" && -n "${jugoo_current}" && "${jugoo_latest}" != "${jugoo_current}" ]]; then
+  jugoo_changed=1
+fi
+aidycos_changed=0
+[[ "${latest}" == "${current}" ]] || aidycos_changed=1
+
+if [[ "${aidycos_changed}" != 1 && "${jugoo_changed}" != 1 ]]; then
   echo "AidyCOS está actualizado (${latest:0:8})."
   # The daily timer (systemd sets INVOCATION_ID) must stay quiet when nothing
   # changed. A manual menu/shortcut launch still gets one notification.
@@ -241,8 +260,15 @@ if [[ "${latest}" == "${current}" ]]; then
   exit 0
 fi
 
-message="Hay una actualización de AidyCOS disponible (${latest:0:8})."
-[[ -z "${subject}" ]] || message+=$'\n\n'"${subject}"
+if [[ "${aidycos_changed}" == 1 ]]; then
+  message="Hay una actualización de AidyCOS disponible (${latest:0:8})."
+  [[ -z "${subject}" ]] || message+=$'\n\n'"${subject}"
+  if [[ "${jugoo_changed}" == 1 ]]; then
+    message+=$'\n\n'"También hay una versión nueva de la barra Jugoo (${jugoo_latest:0:8})."
+  fi
+else
+  message="Hay una actualización de la barra Jugoo disponible (${jugoo_latest:0:8})."
+fi
 message+=$'\n\n'"¿Quieres descargarla y aplicar el perfil ahora?"
 accept=0
 answered=0
