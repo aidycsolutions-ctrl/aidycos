@@ -41,16 +41,22 @@ for mon in monitors:
 if not internal or not external:
     sys.exit(0)
 
+def hypr(lua_args, classic_args):
+    """Lua config (hyprConfig) first; classic hyprland.conf as fallback."""
+    try:
+        out = subprocess.run(["hyprctl", *lua_args], check=False, timeout=3,
+                             capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    if out.startswith("ok"):
+        return
+    subprocess.run(["hyprctl", *classic_args], check=False, timeout=3)
+
+
 # Enfocar un externo antes de apagar el interno.
-subprocess.run(
-    ["hyprctl", "dispatch", "focusmonitor", external[0]],
-    check=False,
-    timeout=3,
-)
+hypr(["dispatch", f'hl.dsp.focus({{ monitor = "{external[0]}" }})'],
+     ["dispatch", "focusmonitor", external[0]])
 for name in internal:
-    subprocess.run(
-        ["hyprctl", "keyword", "monitor", f"{name},disable"],
-        check=False,
-        timeout=3,
-    )
+    hypr(["eval", f'hl.monitor({{ output = "{name}", disabled = true }})'],
+         ["keyword", "monitor", f"{name},disable"])
 PY

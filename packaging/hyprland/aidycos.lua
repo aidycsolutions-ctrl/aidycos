@@ -1,0 +1,296 @@
+-- AidyCOS: capa del perfil sobre hyprConfig (github.com/CarlosJGO/hyprConfig).
+--
+-- La instala AidyCOS en ~/.config/hypr/config/aidycos.lua en cada actualización:
+-- no la edites ahí (se reemplaza). Tus ajustes van en config/local_variables.lua
+-- (apps, monitor) y config/local.lua (teclado, dispositivos…).
+--
+-- hyprland.lua la carga justo después de variables.lua, antes de los binds, y
+-- llama a final() al terminar. Regla: los binds de hyprConfig (mover y acomodar
+-- ventanas, escritorios…) siempre ganan; la capa AidyCOS solo ocupa teclas
+-- libres, salvo las pocas de apps propias marcadas como «propias».
+
+local HOME = os.getenv("HOME") or ""
+local HYPR = (os.getenv("XDG_CONFIG_HOME") or (HOME .. "/.config")) .. "/hypr"
+local PLUGINS = HOME .. "/.local/lib/jugoo"
+local JV = HYPR .. "/scripts/ventanas"
+-- Agente polkit elegido por el instalador (vacío: el de hyprConfig).
+local POLKIT_AGENT = "@POLKIT_AGENT@"
+
+local function file_exists(path)
+    local handle = io.open(path, "r")
+    if handle then
+        handle:close()
+        return true
+    end
+    return false
+end
+
+-- Apps del perfil: los binds de hyprConfig usan estas variables.
+FILE_MANAGER = "aidycexplorer"
+BROWSER      = "x-www-browser"
+CALCULATOR   = "aidycalc ui"
+TERMINAL     = "kitty"
+
+hl.env("XDG_CURRENT_DESKTOP", "Hyprland")
+hl.env("XDG_SESSION_TYPE", "wayland")
+
+-- Anotar las teclas que ocupa hyprConfig para no pisarlas.
+local MODS = { SUPER = "SUPER", MOD4 = "SUPER", WIN = "SUPER", CTRL = "CTRL", CONTROL = "CTRL",
+               CTL = "CTRL", ALT = "ALT", MOD1 = "ALT", SHIFT = "SHIFT" }
+
+local function key_id(keys)
+    local mods, key = {}, ""
+    for part in tostring(keys):upper():gmatch("[^%s%+]+") do
+        if MODS[part] then
+            mods[MODS[part]] = true
+        else
+            key = part
+        end
+    end
+    local parts = {}
+    for _, mod in ipairs({ "SUPER", "CTRL", "ALT", "SHIFT" }) do
+        if mods[mod] then
+            parts[#parts + 1] = mod
+        end
+    end
+    parts[#parts + 1] = key
+    return table.concat(parts, "+")
+end
+
+local taken = {}
+local raw_bind = hl.bind
+local watching = pcall(function()
+    hl.bind = function(keys, ...)
+        taken[key_id(keys)] = true
+        return raw_bind(keys, ...)
+    end
+end)
+
+local function is_free(keys)
+    -- Sin poder anotar las teclas de hyprConfig, no se arriesga ninguna.
+    return watching and not taken[key_id(keys)]
+end
+
+local function bind_free(keys, dispatcher, opts)
+    if is_free(keys) then
+        raw_bind(keys, dispatcher, opts)
+    end
+end
+
+-- Apps propias de AidyCOS: sustituyen el bind de hyprConfig en esa tecla.
+local function bind_own(keys, dispatcher, opts)
+    if taken[key_id(keys)] then
+        pcall(hl.unbind, keys)
+    end
+    raw_bind(keys, dispatcher, opts)
+end
+
+local function exec(cmd)
+    return hl.dsp.exec_cmd(cmd)
+end
+
+local function jugoo(action)
+    return exec("jugoo action " .. action)
+end
+
+local function plugin_loaded(name)
+    for _, plugin in ipairs(hl.get_loaded_plugins() or {}) do
+        if (plugin.name or ""):lower() == name then
+            return true
+        end
+    end
+    return false
+end
+
+local function csd_classes()
+    local ok, classes = pcall(dofile, HYPR .. "/config/jugoo_hyprbars_csd.lua")
+    if ok and type(classes) == "table" then
+        return classes
+    end
+    return {}
+end
+
+-- Barras de título (hyprbars) y botones de Chrome/Cursor (csd-minimize).
+-- Las claves plugin:* solo existen tras cargar el .so: se aplican cuando esté.
+local applied = {}
+
+local function apply_hyprbars()
+    if applied.hyprbars or not plugin_loaded("hyprbars") then
+        return applied.hyprbars
+    end
+    hl.config({
+        plugin = {
+            hyprbars = {
+                bar_height = 28,
+                bar_color = "rgba(161b26f2)",
+                col = { text = "rgb(dfe3ee)" },
+                bar_text_size = 10,
+                bar_text_font = "Sans",
+                bar_text_align = "left",
+                bar_padding = 10,
+                bar_button_padding = 8,
+                bar_part_of_window = true,
+                bar_precedence_over_border = true,
+                inactive_button_color = "rgba(3a4154ff)",
+                on_double_click = JV .. " max",
+            },
+        },
+    })
+    -- De derecha a izquierda.
+    local add = hl.plugin.hyprbars and hl.plugin.hyprbars.add_button
+    if add then
+        add({ bg_color = "rgb(e5484d)", fg_color = "rgb(ffffff)", size = 14, icon = "✕", action = JV .. " close" })
+        add({ bg_color = "rgb(46a758)", fg_color = "rgb(ffffff)", size = 14, icon = "□", action = JV .. " max" })
+        add({ bg_color = "rgb(e2a336)", fg_color = "rgb(ffffff)", size = 14, icon = "—", action = JV .. " minimize" })
+    end
+    pcall(hl.window_rule, { name = "jugoo-shell-sin-barra", match = { class = "^(com\\.jugoo\\.Shell)$" },
+                            ["hyprbars:no_bar"] = true })
+    for index, class in ipairs(csd_classes()) do
+        pcall(hl.window_rule, { name = "jugoo-sin-barra-" .. index, match = { class = class },
+                                ["hyprbars:no_bar"] = true })
+    end
+    applied.hyprbars = true
+    return true
+end
+
+local function apply_csd_minimize()
+    if applied.csd or not plugin_loaded("csd-minimize") then
+        return applied.csd
+    end
+    local ventanas = "python3 " .. JV .. ".py"
+    hl.config({
+        plugin = {
+            ["csd-minimize"] = {
+                command = ventanas .. " minimize",
+                maximize_command = ventanas .. " csd-max",
+                unmaximize_command = ventanas .. " unmax",
+                fullscreen_command = "",
+            },
+        },
+    })
+    applied.csd = true
+    return true
+end
+
+local function load_plugins()
+    for _, name in ipairs({ "hyprbars", "csd-minimize" }) do
+        local path = PLUGINS .. "/" .. name .. ".so"
+        if not plugin_loaded(name) and file_exists(path) then
+            hl.exec_cmd("hyprctl plugin load " .. path)
+        end
+    end
+    local attempts = 0
+    local function try_apply()
+        attempts = attempts + 1
+        local bars = apply_hyprbars()
+        local csd = apply_csd_minimize()
+        if (bars and csd) or attempts >= 20 then
+            return
+        end
+        hl.timer(try_apply, { timeout = 500, type = "oneshot" })
+    end
+    hl.timer(try_apply, { timeout = 300, type = "oneshot" })
+end
+
+local M = {}
+
+function M.final()
+    -- Restaurar hl.bind: de aquí en adelante, binds sin anotar.
+    if watching then
+        hl.bind = raw_bind
+    end
+
+    hl.config({
+        misc = { focus_on_activate = true },
+        input = { numlock_by_default = true },
+        -- Redimensionar desde los bordes sin modificadores.
+        general = { resize_on_border = true, extend_border_grab_area = 12 },
+    })
+    if file_exists(HYPR .. "/aidycos-keymap.xkb") then
+        hl.config({ input = { kb_file = HYPR .. "/aidycos-keymap.xkb" } })
+    end
+
+    -- Ventanas flotantes por defecto (escritorio tipo Windows).
+    hl.window_rule({ name = "aidycos-flotantes-por-defecto", match = { class = ".*" }, float = true })
+    for _, title in ipairs({ "Control Center", "Phone Panel", "Phone Pairing", "AI Prompt" }) do
+        hl.window_rule({
+            name = "aidycos-" .. title:lower():gsub(" ", "-"),
+            match = { title = "^Jugoo " .. title .. "$" },
+            float = true,
+            center = false,
+            persistent_size = false,
+            no_focus = false,
+            no_initial_focus = false,
+            focus_on_activate = true,
+        })
+    end
+
+    -- Apps propias de AidyCOS.
+    bind_own("SUPER + G", exec("aidyship ui"))
+    bind_own("SUPER + K", exec("aidycalc ui"))
+    bind_own("SUPER + SHIFT + U", exec("aidycos-update --check"))
+
+    -- Resto de la capa AidyCOS, solo en teclas libres.
+    bind_free("SUPER + Space", jugoo("launcher"))
+    bind_free("SUPER + R", jugoo("app-wheel"))
+    bind_free("SUPER + SHIFT + J", jugoo("restart"))
+    bind_free("Print", exec(HOME .. "/.local/bin/captura.sh"))
+    bind_free("ALT + F4", jugoo("session"))
+    bind_free("SUPER + ALT + F4", exec(HYPR .. "/scripts/confirmar-apagar"))
+    bind_free("F6", exec("/usr/local/bin/aidycos-cajon"))
+    bind_free("SUPER + Y", hl.dsp.focus({ workspace = "+1" }))
+    -- Volumen y brillo: las teclas XF86 y Super+F1–F3 son de hyprConfig.
+    local medios = HOME .. "/.local/bin/aidycos-medios "
+    bind_free("SUPER + F4", exec(medios .. "brightness-down"), { repeating = true, locked = true })
+    bind_free("SUPER + F5", exec(medios .. "brightness-up"), { repeating = true, locked = true })
+
+    -- Acomodar ventanas (ventanas.py): Ctrl+Alt+…
+    if is_free("ALT + Tab") then
+        bind_free("ALT + Tab", exec(JV .. " alt-tab"))
+        bind_free("ALT + SHIFT + Tab", exec(JV .. " alt-tab prev"))
+    end
+    local arrange = {
+        ["CTRL + ALT + Left"] = "left", ["CTRL + ALT + Right"] = "right",
+        ["CTRL + ALT + Up"] = "up", ["CTRL + ALT + Down"] = "down",
+        ["CTRL + ALT + U"] = "top-left", ["CTRL + ALT + I"] = "top-right",
+        ["CTRL + ALT + J"] = "bottom-left", ["CTRL + ALT + K"] = "bottom-right",
+        ["CTRL + ALT + SHIFT + 2"] = "split2", ["CTRL + ALT + SHIFT + 4"] = "split4",
+        ["CTRL + ALT + G"] = "grid", ["CTRL + ALT + C"] = "cascade",
+        ["CTRL + ALT + M"] = "minimize", ["CTRL + ALT + R"] = "restore",
+        ["CTRL + ALT + SHIFT + R"] = "restore-all", ["CTRL + ALT + W"] = "close",
+    }
+    for keys, command in pairs(arrange) do
+        bind_free(keys, exec(JV .. " " .. command))
+    end
+    bind_free("CTRL + ALT + SHIFT + M", hl.dsp.workspace.toggle_special("minimizados"))
+    for i = 1, 5 do
+        bind_free("CTRL + ALT + " .. i, hl.dsp.focus({ workspace = i }))
+    end
+    bind_free("CTRL + ALT + Next", hl.dsp.focus({ workspace = "+1" }))
+    bind_free("CTRL + ALT + Prior", hl.dsp.focus({ workspace = "-1" }))
+    bind_free("CTRL + ALT + SHIFT + Next", hl.dsp.window.move({ workspace = "+1" }))
+    bind_free("CTRL + ALT + SHIFT + Prior", hl.dsp.window.move({ workspace = "-1" }))
+    bind_free("ALT + mouse:272", hl.dsp.window.drag())
+    bind_free("ALT + mouse:273", hl.dsp.window.resize())
+
+    -- Plugins: también en cada recarga (si ya están cargados, solo se configuran).
+    load_plugins()
+
+    hl.on("hyprland.start", function()
+        hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DISPLAY")
+        hl.exec_cmd("python3 " .. JV .. ".py daemon")
+        hl.exec_cmd("/usr/local/bin/aidycos-prefer-external-display")
+        hl.exec_cmd("/usr/local/bin/aidycos-numlock")
+        hl.exec_cmd("/usr/bin/thunar --daemon")
+        hl.exec_cmd("/usr/local/bin/aidycos-download-dir ensure")
+        hl.exec_cmd("/usr/local/bin/aidycos-download-dir watch")
+        hl.exec_cmd("/usr/local/bin/aidycos-aidyc-autostart")
+        hl.exec_cmd("/usr/local/bin/aidyreloj fondo")
+        if POLKIT_AGENT ~= "" then
+            -- hyprConfig arranca hyprpolkitagent.service; si no existe aquí, el agente del perfil.
+            hl.exec_cmd("sh -c 'sleep 2; systemctl --user is-active -q hyprpolkitagent.service || exec " .. POLKIT_AGENT .. "'")
+        end
+    end)
+end
+
+return M

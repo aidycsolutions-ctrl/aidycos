@@ -100,7 +100,7 @@ class CalculatorEngineTests(unittest.TestCase):
         uninstaller = (ROOT / "scripts" / "uninstall-debian-profile.sh").read_text(encoding="utf-8")
         seed = (ROOT / "scripts" / "seed-desktop-defaults.py").read_text(encoding="utf-8")
         self.assertIn("install_aidycalc", installer)
-        self.assertIn("bind = SUPER, K, exec, aidycalc ui", installer)
+        self.assertIn('bind_own("SUPER + K", exec("aidycalc ui"))', (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8"))
         self.assertIn("/usr/local/bin/aidycalc", uninstaller)
         self.assertIn("aidycalc.desktop", uninstaller)
         self.assertIn('"Calculadora"', seed)

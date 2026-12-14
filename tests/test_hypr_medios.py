@@ -60,7 +60,7 @@ class MediaBindTests(unittest.TestCase):
 
     def test_apply_script_is_wired(self) -> None:
         text = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
-        self.assertIn("scripts/apply-hypr-medios.py", text)
+        self.assertIn('"aidycos-medios"', (ROOT / "scripts" / "apply-hypr-config.py").read_text(encoding="utf-8"))
         script = ROOT / "packaging" / "hyprland" / "aidycos-medios"
         body = script.read_text(encoding="utf-8")
         self.assertIn("volume-up", body)

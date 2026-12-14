@@ -55,7 +55,7 @@ _FORCE_HYPRBARS_CLASS = frozenset(
         "org.onlyoffice.desktopeditors",
     }
 )
-_CLASS_MARK = re.compile(r"^# class: (.+)$", re.MULTILINE)
+_CLASS_MARK = re.compile(r"^-- class: (.+)$", re.MULTILINE)
 SHELL_CLASS = "com.jugoo.Shell"
 
 
@@ -88,27 +88,23 @@ def classes_in_rules(text: str) -> set[str]:
 
 
 def render_csd_rules(classes: Iterable[str]) -> str:
-    """Hyprland window rules that hide hyprbars for these classes."""
+    """Lua list of classes whose own title buttons make hyprbars redundant.
+
+    config/aidycos.lua reads it (``dofile``) and adds a ``hyprbars:no_bar`` rule
+    for each class.
+    """
     names = sorted({name.strip() for name in classes if name and name.strip() and name.strip() != SHELL_CLASS})
     lines = [
-        "# Generado por ventanas. No editar.",
-        "# Aplicaciones que ya dibujan minimizar, maximizar y cerrar.",
-        "",
+        "-- Generado por ventanas. No editar.",
+        "-- Aplicaciones que ya dibujan minimizar, maximizar y cerrar.",
+        "return {",
     ]
-    seen: set[str] = set()
     for name in names:
-        slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower() or "app"
-        if slug in seen:
-            slug = f"{slug}-{len(seen)}"
-        seen.add(slug)
-        lines.append(f"# class: {name}")
-        lines.append("windowrule {")
-        lines.append(f"    name = jugoo-sin-barra-{slug}")
-        lines.append(f"    match:class = ^({re.escape(name)})$")
-        lines.append("    hyprbars:no_bar = true")
-        lines.append("}")
-        lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+        lines.append(f"-- class: {name}")
+        pattern = "^(" + re.escape(name) + ")$"
+        lines.append("    " + '"' + pattern.replace("\\", "\\\\").replace('"', '\\"') + '",')
+    lines.append("}")
+    return "\n".join(lines) + "\n"
 
 
 def updated_rules(previous: str, detected: Iterable[str]) -> str | None:

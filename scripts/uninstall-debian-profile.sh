@@ -495,6 +495,29 @@ restore_hyprland_user() {
   hypr_conf="${hypr_dir}/hyprland.conf"
   aidycos_conf="${hypr_dir}/aidycos.conf"
 
+  # Desde la config Lua, ~/.config/hypr es un checkout de hyprConfig y la
+  # configuración previa quedó entera en hypr.aidycos-backup-<fecha>.
+  if git -C "${hypr_dir}" remote get-url origin 2>/dev/null | grep -qi 'hyprConfig'; then
+    local previous=""
+    previous="$(ls -d "${config_home}"/hypr.aidycos-backup-* 2>/dev/null | sort | head -n 1 || true)"
+    remove_path "${hypr_dir}/config/aidycos.lua"
+    remove_path "${hypr_dir}/config/jugoo_hyprbars_csd.lua"
+    remove_path "${hypr_dir}/aidycos-keymap.xkb"
+    for name in ventanas ventanas.py decoraciones.py hypr_lua.py confirmar-apagar; do
+      remove_path "${hypr_dir}/scripts/${name}"
+    done
+    if [[ -n "${previous}" ]]; then
+      if [[ "${DRY_RUN}" == 1 ]]; then
+        echo "[dry-run] restaurar ${hypr_dir} desde ${previous}"
+      else
+        run_for_path "${hypr_dir}" mv "${hypr_dir}" "${config_home}/hypr.hyprconfig-$(date +%Y%m%d%H%M%S)"
+        run_for_path "${previous}" mv "${previous}" "${hypr_dir}"
+        log "Restaurado ${hypr_dir} desde ${previous}"
+      fi
+    fi
+    return 0
+  fi
+
   if restore_from_backup "${hypr_conf}"; then
     :
   else

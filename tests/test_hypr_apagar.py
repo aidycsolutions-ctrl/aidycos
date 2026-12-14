@@ -48,8 +48,9 @@ class ShutdownBindTests(unittest.TestCase):
     def test_installer_ships_it_for_every_machine(self) -> None:
         installer = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
         uninstall = (ROOT / "scripts" / "uninstall-debian-profile.sh").read_text(encoding="utf-8")
-        self.assertIn("scripts/apply-hypr-apagar.py", installer)
-        self.assertIn(apagar_bind(), installer)
+        self.assertIn("scripts/apply-hypr-config.py", installer)
+        self.assertIn('"confirmar-apagar"', (ROOT / "scripts" / "apply-hypr-config.py").read_text(encoding="utf-8"))
+        self.assertIn('bind_free("SUPER + ALT + F4"', (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8"))
         self.assertIn('remove_path "${hypr_dir}/scripts/confirmar-apagar"', uninstall)
         body = (ROOT / "packaging" / "hyprland" / "scripts" / "confirmar-apagar").read_text(
             encoding="utf-8"

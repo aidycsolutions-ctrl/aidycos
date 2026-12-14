@@ -122,7 +122,7 @@ class AidycAutostartTests(unittest.TestCase):
         self.assertIn("install_aidyc_autostart(root)", overlay)
         self.assertIn("aidycos-aidyc-autostart", installer)
         self.assertIn(
-            "exec-once = /usr/local/bin/aidycos-aidyc-autostart", installer
+            'hl.exec_cmd("/usr/local/bin/aidycos-aidyc-autostart")', (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")
         )
         self.assertIn("/usr/local/bin/aidycos-aidyc-autostart", uninstaller)
 

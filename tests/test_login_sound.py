@@ -126,10 +126,9 @@ class LoginSoundTests(unittest.TestCase):
         self.assertIn("install_login_sound(root)", overlay)
         self.assertIn("/usr/local/bin/aidycos-login-sound", installer)
         self.assertIn("/usr/share/sounds/aidycos/aidycsound.", installer)
-        # Fresh config, missing-line check, repair grep + printf.
-        self.assertEqual(
-            4, installer.count("exec-once = /usr/local/bin/aidycos-login-sound")
-        )
+        # Jugoo (fork) plays /usr/share/sounds/aidycos/aidycsound.* once per
+        # session; Hyprland must not start a second player.
+        self.assertNotIn("aidycos-login-sound", (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8"))
         self.assertIn("/usr/local/bin/aidycos-login-sound", uninstaller)
         self.assertIn("/usr/share/sounds/aidycos", uninstaller)
 

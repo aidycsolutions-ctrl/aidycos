@@ -377,7 +377,7 @@ class PackagingTests(unittest.TestCase):
         install = (ROOT / "scripts/install-debian-profile.sh").read_text(encoding="utf-8")
         self.assertIn("install_aidyreloj() {", install)
         self.assertIn("\ninstall_aidyreloj\n", install)
-        self.assertEqual(install.count("exec-once = /usr/local/bin/aidyreloj fondo"), 4)
+        self.assertIn('hl.exec_cmd("/usr/local/bin/aidyreloj fondo")', (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8"))
         uninstall = (ROOT / "scripts/uninstall-debian-profile.sh").read_text(encoding="utf-8")
         for path in ("/usr/local/bin/aidyreloj", "/opt/aidyc/aidyreloj", "aidyreloj.desktop"):
             self.assertIn(path, uninstall)

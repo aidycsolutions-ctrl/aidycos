@@ -443,12 +443,23 @@ install_jugoo() {
     fi
   fi
 
-  python3 "${ROOT}/packaging/jugoo-overlay/install.py" "${jugoo_source}"
+  # El fork aidycsolutions-ctrl/jugoo ya trae integrado lo de AidyCOS (antes lo
+  # aplicaba packaging/jugoo-overlay/install.py en cada actualización).
   sudo install -d -m 0755 /opt/aidyc
   sudo python3 "${ROOT}/scripts/deploy-jugoo.py" "${jugoo_source}" "${jugoo_dir}"
   JUGOO_CHANGED=1
   trap - RETURN
   rm -rf "${staging_dir}"
+  fi
+
+  # En cada actualización (aunque Jugoo no haya cambiado): dependencias de Jugoo
+  # y de los binds de hyprConfig con el instalador de Jugoo prime, sin preguntas
+  # y sin tocar ~/.config/hypr (eso lo hace apply-hypr-config.py).
+  if [[ -f "${jugoo_dir}/instalar.sh" ]]; then
+    echo "Dependencias de Jugoo y Hyprland (instalar.sh)…"
+    if ! bash "${jugoo_dir}/instalar.sh" --si --opcionales --sin-hypr </dev/null; then
+      echo "Aviso: instalar.sh de Jugoo no pudo instalar todas las dependencias." >&2
+    fi
   fi
 
   sudo install -D -m 0755 "${ROOT}/packaging/jugoo-launcher" /usr/local/bin/jugoo
@@ -1266,37 +1277,25 @@ python3 "${ROOT}/scripts/seed-desktop-defaults.py" || true
 
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
 HYPR_DIR="${CONFIG_HOME}/hypr"
-HYPR_CONF="${HYPR_DIR}/hyprland.conf"
-HYPR_AIDYCOS_CONF="${HYPR_DIR}/aidycos.conf"
-HYPR_WINDOWS_CONF="${HYPR_DIR}/config/jugoo_ventanas.conf"
-HYPR_HYPERBARS_CONF="${HYPR_DIR}/config/jugoo_hyprbars.conf"
-HYPR_ANIMATIONS_CONF="${HYPR_DIR}/config/aidycos_animaciones.conf"
-HYPR_ANIMATIONS_SOURCE='source = ~/.config/hypr/config/aidycos_animaciones.conf'
-mkdir -p "${HYPR_DIR}" "${HYPR_DIR}/config" "${HYPR_DIR}/scripts"
-CAPTURE_SCRIPT="${HOME}/.local/bin/captura.sh"
-mkdir -p "$(dirname "${CAPTURE_SCRIPT}")"
-if [[ ! -e "${CAPTURE_SCRIPT}" ]] || ! cmp -s "${ROOT}/packaging/hyprland/scripts/captura.sh" "${CAPTURE_SCRIPT}"; then
-  if [[ -e "${CAPTURE_SCRIPT}" ]]; then
-    cp -a "${CAPTURE_SCRIPT}" "${CAPTURE_SCRIPT}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-  fi
-  install -m 0755 "${ROOT}/packaging/hyprland/scripts/captura.sh" "${CAPTURE_SCRIPT}"
+# Hyprland: ~/.config/hypr es un checkout de hyprConfig (CarlosJGO/hyprConfig,
+# config Lua) y la capa AidyCOS va en config/aidycos.lua. El script respalda la
+# configuración anterior, conserva la distribución de teclado y actualiza el
+# checkout en cada pasada. Ajustes propios del equipo: config/local*.lua.
+if ! python3 "${ROOT}/scripts/apply-hypr-config.py" --polkit-agent "${POLKIT_AGENT}"; then
+  echo "ERROR: no se pudo instalar la configuración de Hyprland (hyprConfig)." >&2
+  exit 1
 fi
-install -m 0755 "${ROOT}/packaging/hyprland/scripts/camera_bubble.py" "$(dirname "${CAPTURE_SCRIPT}")/camera_bubble.py"
-install -m 0755 "${ROOT}/packaging/hyprland/scripts/ventanas" "${HYPR_DIR}/scripts/ventanas"
-install -m 0644 "${ROOT}/packaging/hyprland/scripts/ventanas.py" "${HYPR_DIR}/scripts/ventanas.py"
-install -m 0644 "${ROOT}/packaging/hyprland/scripts/decoraciones.py" "${HYPR_DIR}/scripts/decoraciones.py"
-# Always refresh window-arrange binds so Ctrl+Alt+2/4/G keep working after updates.
-if [[ -e "${HYPR_WINDOWS_CONF}" ]] && ! cmp -s "${ROOT}/packaging/hyprland/config/jugoo_ventanas.conf" "${HYPR_WINDOWS_CONF}"; then
-  cp -a "${HYPR_WINDOWS_CONF}" "${HYPR_WINDOWS_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-fi
-install -m 0644 "${ROOT}/packaging/hyprland/config/jugoo_ventanas.conf" "${HYPR_WINDOWS_CONF}"
-# Short animations: without them Hyprland uses 800 ms per transition.
-if [[ -e "${HYPR_ANIMATIONS_CONF}" ]] && ! cmp -s "${ROOT}/packaging/hyprland/config/aidycos_animaciones.conf" "${HYPR_ANIMATIONS_CONF}"; then
-  cp -a "${HYPR_ANIMATIONS_CONF}" "${HYPR_ANIMATIONS_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-fi
-install -m 0644 "${ROOT}/packaging/hyprland/config/aidycos_animaciones.conf" "${HYPR_ANIMATIONS_CONF}"
 sudo install -m 0755 "${ROOT}/packaging/hyprland/aidycos-prefer-external-display" /usr/local/bin/aidycos-prefer-external-display
 sudo install -m 0755 "${ROOT}/packaging/hyprland/aidycos-numlock" /usr/local/bin/aidycos-numlock
+# Hyprland elige .lua o .conf solo al arrancar: una sesión abierta con la config
+# clásica no debe recargarse (leería el hyprland.conf viejo del checkout).
+HYPR_SESSION_PENDING=0
+if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1 \
+   && ! hyprctl eval 'return 1' 2>/dev/null | grep -q '^ok'; then
+  HYPR_SESSION_PENDING=1
+  echo "La nueva configuración de Hyprland se aplicará al cerrar sesión y volver a entrar."
+fi
+export HYPR_SESSION_PENDING
 
 # Title-bar buttons: compile hyprbars here (not via Jugoo). Sources are vendored
 # so flaky GitHub/SSL on test laptops cannot leave windows without min/close.
@@ -1309,11 +1308,11 @@ if ! bash "${ROOT}/packaging/hyprland/setup-hyprbars.sh"; then
   echo "Reparación manual: HYPRBARS_FORCE=1 bash packaging/hyprland/setup-hyprbars.sh" >&2
   exit 1
 fi
-if [[ ! -f "${HOME}/.local/lib/jugoo/hyprbars.so" || ! -f "${HYPR_HYPERBARS_CONF}" ]]; then
+if [[ ! -f "${HOME}/.local/lib/jugoo/hyprbars.so" ]]; then
   echo "ERROR: hyprbars no quedó instalado tras setup-hyprbars.sh." >&2
   exit 1
 fi
-if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+if [[ "${HYPR_SESSION_PENDING}" != 1 && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
   if ! hyprctl plugin list 2>/dev/null | grep -qi '^Plugin hyprbars'; then
     echo "ERROR: hyprbars.so existe pero Hyprland no cargó el plugin." >&2
     echo "Prueba: HYPRBARS_FORCE=1 bash ${ROOT}/packaging/hyprland/setup-hyprbars.sh && hyprctl reload" >&2
@@ -1328,329 +1327,9 @@ if ! bash "${ROOT}/packaging/hyprland/setup-csd-minimize.sh"; then
   echo "Reparación: CSD_MINIMIZE_FORCE=1 bash packaging/hyprland/setup-csd-minimize.sh" >&2
   exit 1
 fi
-if [[ ! -f "${HOME}/.local/lib/jugoo/csd-minimize.so" || ! -f "${HYPR_DIR}/config/jugoo_csd_minimize.conf" ]]; then
+if [[ ! -f "${HOME}/.local/lib/jugoo/csd-minimize.so" ]]; then
   echo "ERROR: csd-minimize no quedó instalado tras setup-csd-minimize.sh." >&2
   exit 1
-fi
-if [[ ! -e "${HYPR_AIDYCOS_CONF}" ]]; then
-  cat >"${HYPR_AIDYCOS_CONF}" <<'EOF'
-# AidyCOS keyboard and Jugoo defaults.
-env = XDG_CURRENT_DESKTOP,Hyprland
-env = XDG_SESSION_TYPE,wayland
-misc {
-    focus_on_activate = true
-}
-input {
-    numlock_by_default = true
-    kb_file = ~/.config/hypr/aidycos-keymap.xkb
-}
-bind = SUPER, SPACE, exec, jugoo action launcher
-bind = SUPER, R, exec, jugoo action app-wheel
-bind = SUPER, E, exec, aidycexplorer
-bind = SUPER, G, exec, aidyship ui
-bind = SUPER, K, exec, aidycalc ui
-bind = SUPER SHIFT, J, exec, jugoo action restart
-bind = , Print, exec, ~/.local/bin/captura.sh
-bind = ALT, F4, exec, jugoo action session
-bind = SUPER ALT, F4, exec, ~/.config/hypr/scripts/confirmar-apagar
-bind = , F6, exec, /usr/local/bin/aidycos-cajon
-# Super+Left/Right snap is owned by jugoo_ventanas.conf (Windows-like).
-bind = SUPER, Y, workspace, +1
-bind = SUPER SHIFT, U, exec, aidycos-update --check
-exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DISPLAY
-exec-once = /usr/local/bin/aidycos-prefer-external-display
-exec-once = /usr/local/bin/aidycos-numlock
-exec-once = /usr/bin/thunar --daemon
-exec-once = /usr/local/bin/aidycos-download-dir ensure
-exec-once = /usr/local/bin/aidycos-download-dir watch
-exec-once = /usr/local/bin/aidycos-aidyc-autostart
-exec-once = /usr/local/bin/aidycos-login-sound
-exec-once = /usr/local/bin/aidyreloj fondo
-EOF
-  printf 'exec-once = %s\n' "${POLKIT_AGENT}" >>"${HYPR_AIDYCOS_CONF}"
-else
-  missing=0
-  grep -qE '^[[:space:]]*numlock_by_default[[:space:]]*=[[:space:]]*true' "${HYPR_AIDYCOS_CONF}" || missing=1
-  if ! grep -qE '^[[:space:]]*focus_on_activate[[:space:]]*=[[:space:]]*true' "${HYPR_AIDYCOS_CONF}" \
-     && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*focus_on_activate[[:space:]]*=[[:space:]]*true' "${HYPR_CONF}"; }; then
-    if grep -qE '^[[:space:]]*misc[[:space:]]*\{' "${HYPR_AIDYCOS_CONF}"; then
-      sed -i '/^[[:space:]]*misc[[:space:]]*{/a\    focus_on_activate = true' "${HYPR_AIDYCOS_CONF}"
-    else
-      printf '\nmisc {\n    focus_on_activate = true\n}\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-  fi
-  grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*SPACE,[[:space:]]*exec,[[:space:]]*jugoo action launcher' "${HYPR_AIDYCOS_CONF}" || missing=1
-  # Drop legacy Ctrl+Space launcher (canonical is Super+Space).
-  if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*CTRL,[[:space:]]*SPACE,[[:space:]]*exec,[[:space:]]*jugoo action launcher' "${HYPR_AIDYCOS_CONF}"; then
-    missing=1
-  fi
-  if ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*E,' "${HYPR_AIDYCOS_CONF}" \
-     && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*E,' "${HYPR_CONF}"; }; then
-    missing=1
-  fi
-  # Migrate legacy Ctrl+E → Super+E for Thunar.
-  if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*CTRL,[[:space:]]*E,' "${HYPR_AIDYCOS_CONF}"; then
-    missing=1
-  fi
-  if ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*,[[:space:]]*Print,' "${HYPR_AIDYCOS_CONF}" \
-     && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*,[[:space:]]*Print,' "${HYPR_CONF}"; }; then
-    missing=1
-  fi
-  if ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*ALT,[[:space:]]*F4,[[:space:]]*exec,[[:space:]]*jugoo action session' "${HYPR_AIDYCOS_CONF}" \
-     && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*ALT,[[:space:]]*F4,[[:space:]]*exec,[[:space:]]*jugoo action session' "${HYPR_CONF}"; }; then
-    missing=1
-  fi
-  # Legacy: Super+Left/Right used to switch desktops; now they snap (ventanas).
-  if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*(LEFT|RIGHT),[[:space:]]*workspace,' "${HYPR_AIDYCOS_CONF}" 2>/dev/null \
-     || grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*(LEFT|RIGHT),[[:space:]]*workspace,' "${HYPR_CONF}" 2>/dev/null; then
-    missing=1
-  fi
-  grep -qF 'bind = SUPER, Y, workspace, +1' "${HYPR_AIDYCOS_CONF}" || grep -qF 'bind = SUPER, Y, workspace, +1' "${HYPR_CONF}" 2>/dev/null || missing=1
-  # Super+R opens the quick-access app wheel. Keep exactly one definition: if
-  # Jugoo's managed block in hyprland.conf already has it, a second one here
-  # would toggle the wheel open and closed in one keypress.
-  _wheel_re='^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*R,[[:space:]]*exec,[[:space:]]*jugoo action app-wheel'
-  _super_r_any='^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*R,'
-  _wheel_in_aidycos=0
-  _wheel_in_hypr=0
-  _super_r_other=0
-  if grep -qE "${_wheel_re}" "${HYPR_AIDYCOS_CONF}"; then _wheel_in_aidycos=1; fi
-  if [[ -f "${HYPR_CONF}" ]] && grep -qE "${_wheel_re}" "${HYPR_CONF}"; then _wheel_in_hypr=1; fi
-  if grep -E "${_super_r_any}" "${HYPR_AIDYCOS_CONF}" 2>/dev/null | grep -qvE "app-wheel"; then _super_r_other=1; fi
-  if [[ -f "${HYPR_CONF}" ]] && grep -E "${_super_r_any}" "${HYPR_CONF}" | grep -qvE "app-wheel"; then _super_r_other=1; fi
-  if [[ "${_wheel_in_aidycos}" == 1 && "${_wheel_in_hypr}" == 1 ]]; then
-    missing=1
-  elif [[ "${_wheel_in_aidycos}" == 0 && "${_wheel_in_hypr}" == 0 && "${_super_r_other}" == 0 ]]; then
-    missing=1
-  fi
-  # Super+C is reserved for Cursor (hyprland.conf); strip any old AidyChat bind.
-  if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*C,[[:space:]]*exec,[[:space:]]*aidylink ui' "${HYPR_AIDYCOS_CONF}"; then
-    missing=1
-  fi
-  grep -qF 'exec-once = /usr/local/bin/aidycos-prefer-external-display' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qF 'exec-once = /usr/local/bin/aidycos-numlock' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*(hyprpolkitagent|polkit-mate-authentication-agent-1)' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qF 'bind = SUPER SHIFT, U, exec, aidycos-update --check' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qF 'bind = SUPER SHIFT, J, exec, jugoo action restart' "${HYPR_AIDYCOS_CONF}" \
-    || grep -qF 'bind = SUPER SHIFT, J, exec, jugoo action restart' "${HYPR_CONF}" 2>/dev/null \
-    || missing=1
-  grep -qF 'bind = SUPER, G, exec, aidyship ui' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qE 'bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*K,[[:space:]]*exec,.*aidycalc' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*dbus-update-activation-environment' "${HYPR_AIDYCOS_CONF}" \
-    || grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*dbus-update-activation-environment' "${HYPR_CONF}" 2>/dev/null \
-    || missing=1
-  grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*thunar[[:space:]]+--daemon' "${HYPR_AIDYCOS_CONF}" \
-    || grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*thunar[[:space:]]+--daemon' "${HYPR_CONF}" 2>/dev/null \
-    || missing=1
-  grep -qF 'exec-once = /usr/local/bin/aidycos-download-dir ensure' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qF 'exec-once = /usr/local/bin/aidycos-download-dir watch' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qF 'exec-once = /usr/local/bin/aidycos-aidyc-autostart' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qF 'exec-once = /usr/local/bin/aidycos-login-sound' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qF 'exec-once = /usr/local/bin/aidyreloj fondo' "${HYPR_AIDYCOS_CONF}" || missing=1
-  grep -qE '^[[:space:]]*env[[:space:]]*=[[:space:]]*XDG_CURRENT_DESKTOP,' "${HYPR_AIDYCOS_CONF}" \
-    || grep -qE '^[[:space:]]*env[[:space:]]*=[[:space:]]*XDG_CURRENT_DESKTOP,' "${HYPR_CONF}" 2>/dev/null \
-    || missing=1
-  if [[ "${missing}" == 1 ]]; then
-    cp -a "${HYPR_AIDYCOS_CONF}" "${HYPR_AIDYCOS_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    if ! grep -qE '^[[:space:]]*numlock_by_default[[:space:]]*=[[:space:]]*true' "${HYPR_AIDYCOS_CONF}"; then
-      cat >>"${HYPR_AIDYCOS_CONF}" <<'EOF'
-
-input {
-    numlock_by_default = true
-    kb_file = ~/.config/hypr/aidycos-keymap.xkb
-}
-EOF
-    fi
-    # Canonical path is /usr/local/bin; drop temporary ~/.local/bin copies.
-    if ! grep -qF 'exec-once = /usr/local/bin/aidycos-numlock' "${HYPR_AIDYCOS_CONF}"; then
-      sed -i -E '\|^[[:space:]]*exec-once[[:space:]]*=.*aidycos-numlock|d' "${HYPR_AIDYCOS_CONF}"
-      printf 'exec-once = /usr/local/bin/aidycos-numlock\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*SPACE,[[:space:]]*exec,[[:space:]]*jugoo action launcher' "${HYPR_AIDYCOS_CONF}"; then
-      printf '\nbind = SUPER, SPACE, exec, jugoo action launcher\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*CTRL,[[:space:]]*SPACE,[[:space:]]*exec,[[:space:]]*jugoo action launcher' "${HYPR_AIDYCOS_CONF}"; then
-      sed -i -E '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*CTRL,[[:space:]]*SPACE,[[:space:]]*exec,[[:space:]]*jugoo action launcher/d' "${HYPR_AIDYCOS_CONF}"
-    fi
-    if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*CTRL,[[:space:]]*E,' "${HYPR_AIDYCOS_CONF}"; then
-      sed -i -E 's/^[[:space:]]*bind[[:space:]]*=[[:space:]]*CTRL,[[:space:]]*E,/bind = SUPER, E,/' "${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*E,' "${HYPR_AIDYCOS_CONF}" \
-       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*E,' "${HYPR_CONF}"; }; then
-      printf 'bind = SUPER, E, exec, aidycexplorer\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*,[[:space:]]*Print,' "${HYPR_AIDYCOS_CONF}" \
-       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*,[[:space:]]*Print,' "${HYPR_CONF}"; }; then
-      printf 'bind = , Print, exec, ~/.local/bin/captura.sh\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*ALT,[[:space:]]*F4,[[:space:]]*exec,[[:space:]]*jugoo action session' "${HYPR_AIDYCOS_CONF}" \
-       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*ALT,[[:space:]]*F4,[[:space:]]*exec,[[:space:]]*jugoo action session' "${HYPR_CONF}"; }; then
-      printf 'bind = ALT, F4, exec, jugoo action session\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    # Drop Super+Left/Right workspace binds so jugoo_ventanas.conf can snap.
-    for hypr_file in "${HYPR_AIDYCOS_CONF}" "${HYPR_CONF}"; do
-      if [[ -f "${hypr_file}" ]] && grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*(LEFT|RIGHT),[[:space:]]*workspace,' "${hypr_file}"; then
-        sed -i -E '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*(LEFT|RIGHT),[[:space:]]*workspace,/d' "${hypr_file}"
-        echo "Super+Left/Right ya no cambian de escritorio en ${hypr_file} (ahora dividen ventana)."
-      fi
-    done
-    if ! grep -qF 'bind = SUPER, Y, workspace, +1' "${HYPR_AIDYCOS_CONF}" \
-       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qF 'bind = SUPER, Y, workspace, +1' "${HYPR_CONF}"; }; then
-      printf 'bind = SUPER, Y, workspace, +1\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if [[ -f "${HYPR_CONF}" ]] && grep -qE "${_wheel_re}" "${HYPR_CONF}"; then
-      # Jugoo's managed block owns Super+R already; drop our copy.
-      sed -i -E "/${_wheel_re}/d" "${HYPR_AIDYCOS_CONF}"
-    elif ! grep -qE "${_wheel_re}" "${HYPR_AIDYCOS_CONF}" && [[ "${_super_r_other}" == 0 ]]; then
-      printf 'bind = SUPER, R, exec, jugoo action app-wheel\n' >>"${HYPR_AIDYCOS_CONF}"
-    elif [[ "${_super_r_other}" == 1 ]]; then
-      echo "Super+R ya tiene otro atajo en tu configuración; la rueda de aplicaciones no se enlazó. Usa: jugoo action app-wheel"
-    fi
-    if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*C,[[:space:]]*exec,[[:space:]]*aidylink ui' "${HYPR_AIDYCOS_CONF}"; then
-      sed -i -E '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*C,[[:space:]]*exec,[[:space:]]*aidylink ui/d' "${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qF 'exec-once = /usr/local/bin/aidycos-prefer-external-display' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'exec-once = /usr/local/bin/aidycos-prefer-external-display\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*(hyprpolkitagent|polkit-mate-authentication-agent-1)' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'exec-once = %s\n' "${POLKIT_AGENT}" >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qF 'bind = SUPER SHIFT, U, exec, aidycos-update --check' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'bind = SUPER SHIFT, U, exec, aidycos-update --check\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qF 'bind = SUPER SHIFT, J, exec, jugoo action restart' "${HYPR_AIDYCOS_CONF}" \
-       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qF 'bind = SUPER SHIFT, J, exec, jugoo action restart' "${HYPR_CONF}"; }; then
-      printf 'bind = SUPER SHIFT, J, exec, jugoo action restart\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qF 'bind = SUPER, G, exec, aidyship ui' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'bind = SUPER, G, exec, aidyship ui\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE 'bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*K,[[:space:]]*exec,.*aidycalc' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'bind = SUPER, K, exec, aidycalc ui\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*env[[:space:]]*=[[:space:]]*XDG_CURRENT_DESKTOP,' "${HYPR_AIDYCOS_CONF}" \
-       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*env[[:space:]]*=[[:space:]]*XDG_CURRENT_DESKTOP,' "${HYPR_CONF}"; }; then
-      printf 'env = XDG_CURRENT_DESKTOP,Hyprland\nenv = XDG_SESSION_TYPE,wayland\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*dbus-update-activation-environment' "${HYPR_AIDYCOS_CONF}" \
-       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*dbus-update-activation-environment' "${HYPR_CONF}"; }; then
-      printf 'exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DISPLAY\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*thunar[[:space:]]+--daemon' "${HYPR_AIDYCOS_CONF}" \
-       && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*thunar[[:space:]]+--daemon' "${HYPR_CONF}"; }; then
-      printf 'exec-once = /usr/bin/thunar --daemon\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qF 'exec-once = /usr/local/bin/aidycos-download-dir ensure' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'exec-once = /usr/local/bin/aidycos-download-dir ensure\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qF 'exec-once = /usr/local/bin/aidycos-download-dir watch' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'exec-once = /usr/local/bin/aidycos-download-dir watch\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qF 'exec-once = /usr/local/bin/aidycos-aidyc-autostart' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'exec-once = /usr/local/bin/aidycos-aidyc-autostart\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    if ! grep -qF 'exec-once = /usr/local/bin/aidycos-login-sound' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'exec-once = /usr/local/bin/aidycos-login-sound\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-    # Reloj: alarms ring after login; exits at once when none is active.
-    if ! grep -qF 'exec-once = /usr/local/bin/aidyreloj fondo' "${HYPR_AIDYCOS_CONF}"; then
-      printf 'exec-once = /usr/local/bin/aidyreloj fondo\n' >>"${HYPR_AIDYCOS_CONF}"
-    fi
-  fi
-fi
-
-# Super+E used to launch Thunar. Point it at AidyCExplorer on every profile refresh.
-for hypr_file in "${HYPR_AIDYCOS_CONF}" "${HYPR_CONF}"; do
-  if [[ -f "${hypr_file}" ]] && grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*E,.*thunar' "${hypr_file}"; then
-    sed -i -E 's|^([[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*E,[[:space:]]*exec,).*|\1 aidycexplorer|' "${hypr_file}"
-  fi
-done
-
-# Load arrange binds once: prefer hyprland.conf, else aidycos.conf (never both).
-if grep -qF 'source = ~/.config/hypr/config/jugoo_ventanas.conf' "${HYPR_CONF}" 2>/dev/null; then
-  if [[ -f "${HYPR_AIDYCOS_CONF}" ]] && grep -qF 'source = ~/.config/hypr/config/jugoo_ventanas.conf' "${HYPR_AIDYCOS_CONF}"; then
-    sed -i '\|^[[:space:]]*source[[:space:]]*=[[:space:]]*~/.config/hypr/config/jugoo_ventanas.conf[[:space:]]*$|d' "${HYPR_AIDYCOS_CONF}"
-  fi
-elif [[ -f "${HYPR_AIDYCOS_CONF}" ]] && ! grep -qF 'source = ~/.config/hypr/config/jugoo_ventanas.conf' "${HYPR_AIDYCOS_CONF}"; then
-  printf 'source = ~/.config/hypr/config/jugoo_ventanas.conf\n' >>"${HYPR_AIDYCOS_CONF}"
-elif [[ ! -f "${HYPR_AIDYCOS_CONF}" ]]; then
-  printf '\nsource = ~/.config/hypr/config/jugoo_ventanas.conf\n' >>"${HYPR_CONF}"
-fi
-
-# Load AidyCOS animations once (aidycos.conf is sourced at the end of hyprland.conf).
-if [[ -f "${HYPR_AIDYCOS_CONF}" ]]; then
-  if ! grep -qF "${HYPR_ANIMATIONS_SOURCE}" "${HYPR_AIDYCOS_CONF}"; then
-    printf '\n# Animaciones cortas de AidyCOS.\n%s\n' "${HYPR_ANIMATIONS_SOURCE}" >>"${HYPR_AIDYCOS_CONF}"
-  fi
-elif ! grep -qF "${HYPR_ANIMATIONS_SOURCE}" "${HYPR_CONF}" 2>/dev/null; then
-  printf '\n# Animaciones cortas de AidyCOS.\n%s\n' "${HYPR_ANIMATIONS_SOURCE}" >>"${HYPR_CONF}"
-fi
-
-# Alt+Tab must be owned only by jugoo_ventanas.conf. Skel hyprland.conf still ships
-# cyclenext+bringactivetotop; when both fire with 2 windows the cycle takes two
-# steps and looks like focus was lost without switching.
-for hypr_file in "${HYPR_CONF}" "${HYPR_AIDYCOS_CONF}"; do
-  if [[ -f "${hypr_file}" ]] && grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*ALT([[:space:]]+SHIFT)?,[[:space:]]*Tab,' "${hypr_file}"; then
-    cp -a "${hypr_file}" "${hypr_file}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    sed -i -E \
-      -e '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*ALT([[:space:]]+SHIFT)?,[[:space:]]*Tab,[[:space:]]*cyclenext/d' \
-      -e '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*ALT([[:space:]]+SHIFT)?,[[:space:]]*Tab,[[:space:]]*bringactivetotop/d' \
-      -e '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*ALT([[:space:]]+SHIFT)?,[[:space:]]*Tab,[[:space:]]*exec,[[:space:]]*.*ventanas/d' \
-      "${hypr_file}"
-    if grep -qF 'cross-desktop cycle via ventanas' "${hypr_file}"; then
-      sed -i 's/cross-desktop cycle via ventanas/current-desktop cycle via ventanas/g' "${hypr_file}"
-    fi
-    if ! grep -qF 'Alt+Tab is owned by jugoo_ventanas.conf' "${hypr_file}"; then
-      printf '\n# Alt+Tab is owned by jugoo_ventanas.conf (current-desktop cycle via ventanas).\n' >>"${hypr_file}"
-    fi
-    echo "Alt+Tab duplicado eliminado de ${hypr_file} (queda solo jugoo_ventanas.conf)."
-  fi
-done
-
-# Super+Up/Down and Super+Ctrl+Left/Right are owned by jugoo_ventanas.conf
-# (maximize / change desktop). Duplicate movefocus/movetoworkspace binds make
-# the front window look "stuck" because two actions fire on one keypress.
-for hypr_file in "${HYPR_CONF}" "${HYPR_AIDYCOS_CONF}"; do
-  [[ -f "${hypr_file}" ]] || continue
-  if grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*(Up|Down),[[:space:]]*movefocus,' "${hypr_file}" \
-    || grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER[[:space:]]+CTRL,[[:space:]]*(Left|Right),[[:space:]]*movetoworkspace,' "${hypr_file}"; then
-    cp -a "${hypr_file}" "${hypr_file}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    sed -i -E \
-      -e '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*(Up|Down),[[:space:]]*movefocus,/d' \
-      -e '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER[[:space:]]+CTRL,[[:space:]]*(Left|Right),[[:space:]]*movetoworkspace,/d' \
-      "${hypr_file}"
-    echo "Binds Super+flechas/Ctrl duplicados eliminados de ${hypr_file} (queda jugoo_ventanas.conf)."
-  fi
-done
-
-# Super+Left/Right must snap (jugoo_ventanas.conf), not switch desktops. Strip the
-# old workspace binds from any Hyprland file so they cannot fight the snap binds.
-for hypr_file in "${HYPR_CONF}" "${HYPR_AIDYCOS_CONF}"; do
-  if [[ -f "${hypr_file}" ]] && grep -qE '^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*(LEFT|RIGHT),[[:space:]]*workspace,' "${hypr_file}"; then
-    cp -a "${hypr_file}" "${hypr_file}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    sed -i -E '/^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*(LEFT|RIGHT),[[:space:]]*workspace,/d' "${hypr_file}"
-    echo "Super+Left/Right de escritorio eliminado de ${hypr_file} (ahora dividen como Windows)."
-  fi
-done
-
-# Super+Space launcher must fire once. hyprland.conf (Space) + aidycos.conf (SPACE)
-# both register → toggle opens then closes instantly (looks broken).
-_launcher_bind_re='^[[:space:]]*bind[[:space:]]*=[[:space:]]*SUPER,[[:space:]]*[Ss][Pp][Aa][Cc][Ee],[[:space:]]*exec,[[:space:]]*jugoo action launcher'
-if [[ -f "${HYPR_AIDYCOS_CONF}" ]] && grep -qE "${_launcher_bind_re}" "${HYPR_AIDYCOS_CONF}"; then
-  if [[ -f "${HYPR_CONF}" ]] && grep -qE "${_launcher_bind_re}" "${HYPR_CONF}"; then
-    cp -a "${HYPR_CONF}" "${HYPR_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    sed -i -E "/${_launcher_bind_re}/d" "${HYPR_CONF}"
-    echo "Super+Space launcher duplicado eliminado de ${HYPR_CONF} (queda solo aidycos.conf)."
-  fi
-elif [[ -f "${HYPR_CONF}" ]] && grep -qE "${_launcher_bind_re}" "${HYPR_CONF}"; then
-  # Migrate the only copy into aidycos.conf so future updates own one place.
-  if [[ ! -f "${HYPR_AIDYCOS_CONF}" ]]; then
-    printf '# AidyCOS keyboard and Jugoo defaults.\n' >"${HYPR_AIDYCOS_CONF}"
-  fi
-  cp -a "${HYPR_CONF}" "${HYPR_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-  printf '\nbind = SUPER, SPACE, exec, jugoo action launcher\n' >>"${HYPR_AIDYCOS_CONF}"
-  sed -i -E "/${_launcher_bind_re}/d" "${HYPR_CONF}"
-  echo "Super+Space launcher movido de hyprland.conf a aidycos.conf."
 fi
 # GNOME/IBus default Super+Space for input-source switch; free it for the launcher.
 if command -v gsettings >/dev/null 2>&1; then
@@ -1658,11 +1337,11 @@ if command -v gsettings >/dev/null 2>&1; then
   gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift>XF86Keyboard']" >/dev/null 2>&1 || true
   gsettings set org.freedesktop.ibus.general.hotkey triggers "[]" >/dev/null 2>&1 || true
 fi
-unset _launcher_bind_re
 
 # Hot-apply window manager bits so a normal aidycos-update does not need a
 # manual hyprctl reload / daemon restart (or logout) for Alt+Tab and snaps.
 reload_hypr_windows() {
+  [[ "${HYPR_SESSION_PENDING}" == 1 ]] && return 0
   local runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   local pidfile="${runtime}/jugoo-ventanas.pid"
   local old_pid=""
@@ -1720,234 +1399,6 @@ restart_jugoo_shell() {
   fi
 }
 restart_jugoo_shell
-
-# Hyprland's first-run config ships `autogenerated = 1`, which keeps the yellow
-# "You're using an autogenerated config!" banner even after AidyCOS appends
-# source/jugoo lines. Always clear that marker when we manage the file.
-clear_hyprland_autogenerated() {
-  local conf=$1
-  local already_backed_up=${2:-0}
-  local touched=0
-  [[ -f "${conf}" ]] || return 0
-  if grep -qE '^[[:space:]]*autogenerated[[:space:]]*=[[:space:]]*1([[:space:]]|$)' "${conf}"; then
-    if [[ "${already_backed_up}" != 1 ]]; then
-      cp -a "${conf}" "${conf}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    fi
-    # Comment out rather than delete so the user can see why it changed.
-    sed -i -E 's/^[[:space:]]*autogenerated[[:space:]]*=[[:space:]]*1([[:space:]].*)?$/# autogenerated = 0  # AidyCOS: quita el aviso de config autogenerada/' "${conf}"
-    echo "Aviso de config autogenerada desactivado en ${conf}"
-    touched=1
-  fi
-  # Stock first-run also shows the Hyprland logo wallpaper; silence it when missing.
-  if ! grep -qE '^[[:space:]]*disable_hyprland_logo[[:space:]]*=[[:space:]]*true' "${conf}"; then
-    if [[ "${already_backed_up}" != 1 && "${touched}" != 1 ]]; then
-      cp -a "${conf}" "${conf}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    fi
-    if grep -qE '^[[:space:]]*misc[[:space:]]*\{' "${conf}"; then
-      python3 - "${conf}" <<'PY'
-import pathlib
-import re
-import sys
-
-path = pathlib.Path(sys.argv[1])
-text = path.read_text()
-if re.search(r"(?m)^\s*disable_hyprland_logo\s*=\s*true\s*$", text):
-    raise SystemExit(0)
-match = re.search(r"(?m)^(?P<indent>\s*)misc\s*\{", text)
-if not match:
-    raise SystemExit(0)
-indent = match.group("indent")
-insert_at = match.end()
-insertion = (
-        f"\n{indent}    disable_hyprland_logo = true"
-        f"\n{indent}    force_default_wallpaper = 0"
-        f"\n{indent}    focus_on_activate = true"
-    )
-path.write_text(text[:insert_at] + insertion + text[insert_at:])
-PY
-    else
-      cat >>"${conf}" <<'EOF'
-
-misc {
-    disable_hyprland_logo = true
-    force_default_wallpaper = 0
-    focus_on_activate = true
-}
-EOF
-    fi
-  fi
-}
-
-if [[ ! -e "${HYPR_CONF}" ]]; then
-  cat >"${HYPR_CONF}" <<'EOF'
-# AidyCOS: configuración base compatible con el perfil inicial.
-# autogenerated = 0
-source = ~/.config/hypr/aidycos.conf
-monitor = , preferred, auto, 1
-env = XDG_CURRENT_DESKTOP,Hyprland
-env = XDG_SESSION_TYPE,wayland
-input {
-    kb_layout = latam
-    numlock_by_default = true
-    kb_file = ~/.config/hypr/aidycos-keymap.xkb
-}
-general {
-    border_size = 2
-    gaps_in = 4
-    gaps_out = 8
-}
-decoration {
-    rounding = 8
-}
-misc {
-    disable_hyprland_logo = true
-    force_default_wallpaper = 0
-    focus_on_activate = true
-}
-exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DISPLAY
-exec-once = /usr/local/bin/jugoo
-bind = SUPER, Q, killactive
-bind = SUPER, RETURN, exec, kitty
-bind = SUPER, M, exit
-EOF
-  echo "Configuración base creada en ${HYPR_CONF}"
-else
-  changed=0
-  if grep -qE '^[[:space:]]*autogenerated[[:space:]]*=[[:space:]]*1([[:space:]]|$)' "${HYPR_CONF}"; then
-    changed=1
-  fi
-  if ! grep -qE '^[[:space:]]*source[[:space:]]*=.*aidycos\.conf' "${HYPR_CONF}"; then
-    changed=1
-  fi
-  if ! grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*jugoo' "${HYPR_CONF}"; then
-    changed=1
-  fi
-  if ! grep -qE '^[[:space:]]*numlock_by_default[[:space:]]*=[[:space:]]*true' "${HYPR_CONF}"; then
-    changed=1
-  fi
-  if [[ "${changed}" == 1 ]]; then
-    backup="${HYPR_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    cp -a "${HYPR_CONF}" "${backup}"
-    clear_hyprland_autogenerated "${HYPR_CONF}" 1
-    if ! grep -qE '^[[:space:]]*source[[:space:]]*=.*aidycos\.conf' "${HYPR_CONF}"; then
-      printf '\n# AidyCOS keyboard defaults.\nsource = ~/.config/hypr/aidycos.conf\n' >>"${HYPR_CONF}"
-    fi
-    if ! grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*jugoo' "${HYPR_CONF}"; then
-      cat >>"${HYPR_CONF}" <<'EOF'
-
-# AidyCOS: iniciar Jugoo al entrar en Hyprland.
-exec-once = /usr/local/bin/jugoo
-EOF
-    fi
-    # Si hyprland.conf tiene input{} propio y no carga aidycos.conf a tiempo,
-    # NumLock queda apagado tras el login. Inyectar en el bloque input principal.
-    if ! grep -qE '^[[:space:]]*numlock_by_default[[:space:]]*=[[:space:]]*true' "${HYPR_CONF}"; then
-      if grep -qE '^[[:space:]]*input[[:space:]]*\{' "${HYPR_CONF}"; then
-        python3 - "${HYPR_CONF}" <<'PY'
-import pathlib
-import re
-import sys
-
-path = pathlib.Path(sys.argv[1])
-text = path.read_text()
-if re.search(r"(?m)^\s*numlock_by_default\s*=\s*true\s*$", text):
-    raise SystemExit(0)
-pattern = re.compile(r"(?m)^(?P<indent>\s*)input\s*\{")
-match = pattern.search(text)
-if not match:
-    raise SystemExit(0)
-indent = match.group("indent")
-insert_at = match.end()
-insertion = f"\n{indent}    numlock_by_default = true"
-path.write_text(text[:insert_at] + insertion + text[insert_at:])
-PY
-      else
-        cat >>"${HYPR_CONF}" <<'EOF'
-
-input {
-    numlock_by_default = true
-    kb_file = ~/.config/hypr/aidycos-keymap.xkb
-}
-EOF
-      fi
-    fi
-    echo "Se agregaron los ajustes AidyCOS; respaldo previo: ${backup}"
-  else
-    # Even when other markers already match, still clear a leftover banner flag.
-    clear_hyprland_autogenerated "${HYPR_CONF}"
-  fi
-fi
-
-# KP_Enter (Intro del numérico) se entrega como Return. Reescribe el keymap
-# con el kb_layout que ya tenga el usuario y apunta input.kb_file a él.
-if [[ -f "${ROOT}/scripts/apply-hypr-keymap.py" ]]; then
-  if ! python3 "${ROOT}/scripts/apply-hypr-keymap.py" "${HYPR_DIR}"; then
-    echo "Aviso: no se pudo mapear KP_Enter a Enter." >&2
-  fi
-fi
-# Volumen (teclas dedicadas o Super+F1/F2/F3) y brillo (Super+F4/F5).
-# Fn+Fx lo traduce el teclado a XF86*; el mismo script atiende esas teclas.
-if [[ -f "${ROOT}/scripts/apply-hypr-medios.py" ]]; then
-  if ! python3 "${ROOT}/scripts/apply-hypr-medios.py" "${HYPR_DIR}"; then
-    echo "Aviso: no se pudieron instalar las teclas de volumen y brillo." >&2
-  fi
-fi
-# Super+Alt+F4 apaga. Enter confirma, Escape cancela.
-if [[ -f "${ROOT}/scripts/apply-hypr-apagar.py" ]]; then
-  if ! python3 "${ROOT}/scripts/apply-hypr-apagar.py" "${HYPR_DIR}"; then
-    echo "Aviso: no se pudo instalar el atajo Super+Alt+F4 de apagado." >&2
-  fi
-fi
-# F6 abre el cajón. AidyC ya lo abre al imprimir; no hay vigilante extra.
-if [[ -f "${ROOT}/scripts/aidycos-cajon" && -n "${HYPR_AIDYCOS_CONF:-}" ]]; then
-  if ! python3 "${ROOT}/scripts/aidycos-cajon" install-session "${HYPR_AIDYCOS_CONF}"; then
-    echo "Aviso: no se pudo dejar el atajo F6 del cajón." >&2
-  fi
-fi
-
-# Upgrade older profiles that launched the generated ~/.local/bin copy. The
-# compatibility shim uses the same system entry point as the user service.
-if grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*(~/.local/bin/jugoo|/usr/local/bin/jugoo|(^|[[:space:]])jugoo([[:space:]]|$))' "${HYPR_CONF}"; then
-  if grep -qE '^[[:space:]]*exec-once[[:space:]]*=.*~/.local/bin/jugoo' "${HYPR_CONF}"; then
-    cp -a "${HYPR_CONF}" "${HYPR_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    sed -i -E 's|exec-once([[:space:]]*=[[:space:]]*)~/.local/bin/jugoo|exec-once\1/usr/local/bin/jugoo|' "${HYPR_CONF}"
-  fi
-fi
-
-# Only load the optional hyprbars plugin config after the setup script has
-# actually created it. Remove stale managed references left by failed installs.
-HYPR_HYPERBARS_SOURCE='source = ~/.config/hypr/config/jugoo_hyprbars.conf'
-if [[ -f "${HYPR_HYPERBARS_CONF}" ]]; then
-  if ! grep -qF "${HYPR_HYPERBARS_SOURCE}" "${HYPR_AIDYCOS_CONF}" \
-     && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qF "${HYPR_HYPERBARS_SOURCE}" "${HYPR_CONF}"; }; then
-    cp -a "${HYPR_AIDYCOS_CONF}" "${HYPR_AIDYCOS_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    printf '\n%s\n' "${HYPR_HYPERBARS_SOURCE}" >>"${HYPR_AIDYCOS_CONF}"
-  fi
-else
-  for config in "${HYPR_AIDYCOS_CONF}" "${HYPR_CONF}"; do
-    if [[ -f "${config}" ]] && grep -qF "${HYPR_HYPERBARS_SOURCE}" "${config}"; then
-      cp -a "${config}" "${config}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-      sed -i '\|^[[:space:]]*source[[:space:]]*=[[:space:]]*~/.config/hypr/config/jugoo_hyprbars.conf[[:space:]]*$|d' "${config}"
-    fi
-  done
-fi
-
-HYPR_CSD_MINIMIZE_CONF="${HYPR_DIR}/config/jugoo_csd_minimize.conf"
-HYPR_CSD_MINIMIZE_SOURCE='source = ~/.config/hypr/config/jugoo_csd_minimize.conf'
-if [[ -f "${HYPR_CSD_MINIMIZE_CONF}" ]]; then
-  if ! grep -qF "${HYPR_CSD_MINIMIZE_SOURCE}" "${HYPR_AIDYCOS_CONF}" \
-     && { [[ ! -f "${HYPR_CONF}" ]] || ! grep -qF "${HYPR_CSD_MINIMIZE_SOURCE}" "${HYPR_CONF}"; }; then
-    cp -a "${HYPR_AIDYCOS_CONF}" "${HYPR_AIDYCOS_CONF}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-    printf '\n%s\n' "${HYPR_CSD_MINIMIZE_SOURCE}" >>"${HYPR_AIDYCOS_CONF}"
-  fi
-else
-  for config in "${HYPR_AIDYCOS_CONF}" "${HYPR_CONF}"; do
-    if [[ -f "${config}" ]] && grep -qF "${HYPR_CSD_MINIMIZE_SOURCE}" "${config}"; then
-      cp -a "${config}" "${config}.aidycos-backup-$(date +%Y%m%d%H%M%S)"
-      sed -i '\|^[[:space:]]*source[[:space:]]*=[[:space:]]*~/.config/hypr/config/jugoo_csd_minimize.conf[[:space:]]*$|d' "${config}"
-    fi
-  done
-fi
 
 # Quiet boot splash: GRUB logo + Plymouth. Absolute /usr/sbin paths matter on
 # Debian user PATH (update-grub is not in /usr/bin).

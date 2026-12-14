@@ -424,18 +424,21 @@ def _raise_via_wm() -> bool:
             "title:^(AidyChat)(.*)$",
             "title:^(AidyLink)(.*)$",
         ):
-            try:
-                completed = subprocess.run(
-                    ["hyprctl", "dispatch", "focuswindow", arg],
-                    capture_output=True,
-                    text=True,
-                    timeout=2,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if _focus_command_found_window(completed):
-                return True
+            # Lua config (hyprConfig) first, classic hyprland.conf as fallback.
+            lua = 'hl.dsp.focus({ window = "' + arg.replace("\\", "\\\\").replace('"', '\\"') + '" })'
+            for command in (["hyprctl", "dispatch", lua], ["hyprctl", "dispatch", "focuswindow", arg]):
+                try:
+                    completed = subprocess.run(
+                        command,
+                        capture_output=True,
+                        text=True,
+                        timeout=2,
+                        check=False,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    continue
+                if _focus_command_found_window(completed):
+                    return True
     for cmd in (
         ["wmctrl", "-a", "AidyChat"],
         ["xdotool", "search", "--name", "AidyChat", "windowactivate", "--sync"],

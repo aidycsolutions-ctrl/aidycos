@@ -212,7 +212,7 @@ class ExplorerFsTests(unittest.TestCase):
         updater = (ROOT / "scripts" / "aidycos-update").read_text(encoding="utf-8")
         icon = ROOT / "packaging" / "aidycexplorer" / "aidycexplorer.png"
         self.assertIn("install_aidycexplorer", installer)
-        self.assertIn("bind = SUPER, E, exec, aidycexplorer", installer)
+        self.assertIn('FILE_MANAGER = "aidycexplorer"', (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8"))
         self.assertIn("set_directory_handler", installer)
         self.assertIn("/usr/local/bin/aidycexplorer", uninstaller)
         self.assertIn("aidycexplorer.desktop", uninstaller)

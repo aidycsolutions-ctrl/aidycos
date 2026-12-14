@@ -16,7 +16,9 @@ done
 # Varios intentos: teclados inalámbricos a veces aparecen después del compositor.
 n=0
 while [ "$n" -lt 8 ]; do
-  hyprctl keyword input:numlock_by_default true >/dev/null 2>&1 || true
+  # Config Lua (hyprConfig) usa eval; la clásica, keyword.
+  hyprctl eval 'hl.config({ input = { numlock_by_default = true } })' 2>/dev/null | grep -q '^ok' \
+    || hyprctl keyword input:numlock_by_default true >/dev/null 2>&1 || true
   # Si el pad sigue apagado en el teclado principal, pulsa NumLock una vez.
   python3 - <<'PY' || true
 import json

@@ -50,7 +50,14 @@ if [[ -z "$running" ]]; then
     die "hyprland no está instalado"
 fi
 
+# Lua config (hyprland.lua, from hyprConfig): config/aidycos.lua loads and
+# configures the plugin, so no hyprlang .conf is written or sourced.
+lua_config() {
+    [[ -f "$HYPR_HOME/hyprland.lua" ]]
+}
+
 write_conf() {
+    lua_config && return 0
     mkdir -p "$(dirname "$CONF")"
     if [[ -e "$CONF" ]]; then
         local expected
@@ -71,6 +78,7 @@ write_conf() {
 # Hyprland only loads the plugin when this line is sourced. Older failed installs
 # left a .so without ever wiring hyprland.conf / aidycos.conf.
 ensure_source() {
+    lua_config && return 0
     local aidycos="$HYPR_HOME/aidycos.conf"
     local hypr="$HYPR_HOME/hyprland.conf"
     mkdir -p "$HYPR_HOME"
@@ -103,6 +111,8 @@ plugin_loaded() {
 }
 
 reload_and_check() {
+    # Sesión aún con la config clásica: el plugin se carga al volver a entrar.
+    [[ "${HYPR_SESSION_PENDING:-0}" == 1 ]] && return 0
     if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || ! command -v hyprctl >/dev/null 2>&1; then
         return 0
     fi

@@ -65,9 +65,9 @@ class KeymapTests(unittest.TestCase):
 
     def test_installer_applies_keymap_and_raw_queue(self) -> None:
         text = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
-        self.assertIn("scripts/apply-hypr-keymap.py", text)
+        self.assertIn("render_keymap", (ROOT / "scripts" / "apply-hypr-config.py").read_text(encoding="utf-8"))
         self.assertIn("scripts/apply-escpos-printer.py", text)
-        self.assertIn("kb_file = ~/.config/hypr/aidycos-keymap.xkb", text)
+        self.assertIn('kb_file = HYPR .. "/aidycos-keymap.xkb"', (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

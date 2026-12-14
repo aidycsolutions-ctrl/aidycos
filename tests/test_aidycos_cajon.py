@@ -169,7 +169,7 @@ class DrawerCommandTests(unittest.TestCase):
         text = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
         self.assertIn("/usr/local/bin/aidycos-cajon", text)
         self.assertIn("aidycos-cajon.desktop", text)
-        self.assertIn("bind = , F6, exec, /usr/local/bin/aidycos-cajon", text)
+        self.assertIn('bind_free("F6", exec("/usr/local/bin/aidycos-cajon"))', (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8"))
         self.assertNotIn("aidycos-cajon watch", text)
         self.assertIn("/etc/modules-load.d/usblp.conf", text)
         self.assertIn("modprobe usblp", text)

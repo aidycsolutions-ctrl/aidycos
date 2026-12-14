@@ -40,9 +40,10 @@ import time
 from typing import Any
 
 from decoraciones import classes_in_rules, client_draws_title_buttons, updated_rules
+from hypr_lua import config_is_lua, to_lua
 
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
-CSD_RULES = Path.home() / ".config/hypr/config/jugoo_hyprbars_csd.conf"
+CSD_RULES = Path.home() / ".config/hypr/config/jugoo_hyprbars_csd.lua"
 FIFO = RUNTIME / "jugoo-ventanas.fifo"
 PIDFILE = RUNTIME / "jugoo-ventanas.pid"
 STATE_FILE = RUNTIME / "jugoo-ventanas.json"
@@ -139,9 +140,13 @@ def query(name: str) -> Any:
         raise HyprError(f"respuesta inválida para {name}") from error
 
 
+def _dispatch_text(command: str) -> str:
+    return to_lua(command) if config_is_lua() else command
+
+
 def dispatch(*commands: str) -> None:
     if commands:
-        request("[[BATCH]]" + ";".join(f"dispatch {command}" for command in commands))
+        request("[[BATCH]]" + ";".join(f"dispatch {_dispatch_text(command)}" for command in commands))
 
 
 def notify(message: str) -> None:
@@ -761,7 +766,7 @@ def _csd_caption(address: str | None, want_max: bool) -> None:
         _csd_trace("csd-skip", normalize_address(window["address"]), "true-fs")
         return
     if int(window.get("fullscreen") or 0) == 1:
-        request(f"dispatch fullscreenstate 0 0,address:{window['address']}")
+        request("dispatch " + _dispatch_text(f"fullscreenstate 0 0,address:{window['address']}"))
         window = find_window(window["address"]) or window
 
     addr = normalize_address(window["address"])
@@ -1023,14 +1028,14 @@ def focus_and_raise(address: str) -> None:
         if not peer or peer == target:
             continue
         if int(window.get("fullscreen") or 0):
-            request(f"dispatch fullscreenstate 0 0,address:{window['address']}")
+            request("dispatch " + _dispatch_text(f"fullscreenstate 0 0,address:{window['address']}"))
             # Leaving AidyC for Chrome/etc: do not let followups / title hints
             # immediately put AidyC back into fullscreen over the new focus.
             if is_aidyc_window(window):
                 _cancel_aidyc_followup(peer)
-    request(f"dispatch focuswindow address:{address}")
-    request("dispatch bringactivetotop")
-    request(f"dispatch alterzorder top,address:{address}")
+    request("dispatch " + _dispatch_text(f"focuswindow address:{address}"))
+    request("dispatch " + _dispatch_text("bringactivetotop"))
+    request("dispatch " + _dispatch_text(f"alterzorder top,address:{address}"))
 
 
 def cmd_focus(address: str | None = None) -> None:
@@ -1395,10 +1400,10 @@ def ensure_true_fullscreen(window: dict[str, Any], *, restore_focus: str | None 
     address = normalize_address(window["address"])
     # Separate requests: batching focus+fullscreen often leaves the wrong client
     # focused (same pitfall as focus_and_raise). Mode 3 3 hides Jugoo TOP.
-    request(f"dispatch focuswindow address:{address}")
-    request("dispatch fullscreenstate 3 3")
+    request("dispatch " + _dispatch_text(f"focuswindow address:{address}"))
+    request("dispatch " + _dispatch_text("fullscreenstate 3 3"))
     if restore_focus and restore_focus != address:
-        request(f"dispatch focuswindow address:{restore_focus}")
+        request("dispatch " + _dispatch_text(f"focuswindow address:{restore_focus}"))
 
 
 def present_aidyc_window(window: dict[str, Any], *, steal_focus: bool = True) -> None:
@@ -1426,8 +1431,8 @@ def present_aidyc_window(window: dict[str, Any], *, steal_focus: bool = True) ->
     # Verify mode stuck; XWayland/Tk sometimes needs a second pass.
     current = find_window(address)
     if current is not None and not is_true_fullscreen(current):
-        request(f"dispatch focuswindow address:{address}")
-        request("dispatch fullscreenstate 3 3")
+        request("dispatch " + _dispatch_text(f"focuswindow address:{address}"))
+        request("dispatch " + _dispatch_text("fullscreenstate 3 3"))
         focus_and_raise(address)
 
 
@@ -1575,7 +1580,7 @@ def demote_browser_compositor_max(window: dict[str, Any]) -> None:
         _fit_cooldown_until[address] = now + 0.8
     fs = int(window.get("fullscreen") or 0)
     if fs == 1:
-        request(f"dispatch fullscreenstate 0 0,address:{window['address']}")
+        request("dispatch " + _dispatch_text(f"fullscreenstate 0 0,address:{window['address']}"))
         window = find_window(address) or window
     if _already_work_area_max(window):
         return

@@ -85,8 +85,11 @@ schedule_focus() {
     for _ in 1 2 3 4 5 6 7 8; do
       sleep 0.25
       if hyprctl clients -j 2>/dev/null | grep -Eqi "\"class\": \"ONLYOFFICE\""; then
-        hyprctl dispatch focuswindow "class:^(ONLYOFFICE)$" >/dev/null 2>&1 || true
-        hyprctl dispatch alterzorder top,"class:^(ONLYOFFICE)$" >/dev/null 2>&1 || true
+        # Config Lua (hyprConfig) primero; hyprland.conf clásico como respaldo.
+        if ! hyprctl dispatch "hl.dsp.focus({ window = \"class:^(ONLYOFFICE)\$\" })" 2>/dev/null | grep -q "^ok"; then
+          hyprctl dispatch focuswindow "class:^(ONLYOFFICE)$" >/dev/null 2>&1 || true
+          hyprctl dispatch alterzorder top,"class:^(ONLYOFFICE)$" >/dev/null 2>&1 || true
+        fi
         exit 0
       fi
     done

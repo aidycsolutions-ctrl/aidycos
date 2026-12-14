@@ -108,18 +108,6 @@ class HyprlandAnimationsTest(unittest.TestCase):
             # 1 = 100 ms; Hyprland's default (8) is what made AidyCOS feel slow.
             self.assertLessEqual(speeds[name], 3, name)
 
-    def test_installer_installs_and_sources_animations(self) -> None:
-        installer = INSTALLER.read_text(encoding="utf-8")
-        self.assertIn(
-            'install -m 0644 "${ROOT}/packaging/hyprland/config/aidycos_animaciones.conf" '
-            '"${HYPR_ANIMATIONS_CONF}"',
-            installer,
-        )
-        self.assertIn(
-            "HYPR_ANIMATIONS_SOURCE='source = ~/.config/hypr/config/aidycos_animaciones.conf'",
-            installer,
-        )
-
 
 if __name__ == "__main__":
     unittest.main()
