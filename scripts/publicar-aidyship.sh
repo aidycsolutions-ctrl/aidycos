@@ -37,7 +37,7 @@ VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$PREFIX/aidyship/__init__.py
 [[ -n "$VERSION" ]] || { echo "No encontré __version__." >&2; exit 1; }
 
 echo "==> Separando $PREFIX (AidyShip $VERSION)…"
-SPLIT="$(git subtree split --prefix="$PREFIX" HEAD)"
+SPLIT="$(git subtree split -q --prefix="$PREFIX" HEAD)"
 
 echo "==> Subiendo a github.com/$REPO (main)…"
 git push $FORCE "https://github.com/${REPO}.git" "${SPLIT}:refs/heads/main"
