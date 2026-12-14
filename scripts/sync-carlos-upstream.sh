@@ -13,14 +13,15 @@
 # Rutas configurables:
 #   AIDYC_PROYECTOS   (por defecto ~/Documentos/Proyectos_AidyC)
 #   JUGOO_CHECKOUT    (por defecto $AIDYC_PROYECTOS/jugoo)
-#   JUGOO_BRANCH      (por defecto feature/atajos-aidyc-escritorio, la que instala AidyCOS)
+#   JUGOO_BRANCH      (por defecto origin/main: la rama publicada de tu fork,
+#                      la que instala AidyCOS; AIDYCOS_JUGOO_REF en el instalador)
 #   HYPR_CHECKOUT     (por defecto $AIDYC_PROYECTOS/hyprConfig)
 #   HYPR_BRANCH       (por defecto main)
 set -euo pipefail
 
 PROYECTOS="${AIDYC_PROYECTOS:-${HOME}/Documentos/Proyectos_AidyC}"
 JUGOO_CHECKOUT="${JUGOO_CHECKOUT:-${PROYECTOS}/jugoo}"
-JUGOO_BRANCH="${JUGOO_BRANCH:-feature/atajos-aidyc-escritorio}"
+JUGOO_BRANCH="${JUGOO_BRANCH:-origin/main}"
 HYPR_CHECKOUT="${HYPR_CHECKOUT:-${PROYECTOS}/hyprConfig}"
 HYPR_BRANCH="${HYPR_BRANCH:-main}"
 
@@ -39,6 +40,14 @@ revisar() {
   fi
   if ! git -C "${dir}" fetch --quiet --prune "${url}" '+refs/heads/*:refs/remotes/upstream/*'; then
     echo "   No se pudo descargar ${url}" >&2
+    return 0
+  fi
+  # Comparar con lo publicado: actualiza también origin/* (solo referencias).
+  if [[ "${rama}" == origin/* ]]; then
+    git -C "${dir}" fetch --quiet origin || echo "   No se pudo actualizar origin; se usa la copia local de ${rama}." >&2
+  fi
+  if ! git -C "${dir}" rev-parse --verify --quiet "${rama}^{commit}" >/dev/null; then
+    echo "   No existe la rama ${rama} en este checkout; se omite." >&2
     return 0
   fi
 
@@ -73,5 +82,7 @@ revisar() {
 revisar "jugoo"      "${JUGOO_CHECKOUT}" "${JUGOO_URL}" "${JUGOO_BRANCH}"
 echo
 revisar "hyprConfig" "${HYPR_CHECKOUT}"  "${HYPR_URL}"  "${HYPR_BRANCH}"
+echo "   (AidyCOS no instala este repo: la config de Carlos es Lua y la tuya"
+echo "    hyprland.conf. Lo nuevo de Carlos se traduce a mano.)"
 echo
 echo "Tu Hyprland activo sigue siendo: $(readlink -f "${HOME}/.config/hypr" 2>/dev/null || echo '~/.config/hypr')"
