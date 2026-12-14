@@ -70,9 +70,9 @@ class WmClassMatchTests(unittest.TestCase):
             self.assertEqual(found, icon)
 
     def test_onlyoffice_hypr_class_uses_flatpak_logo(self) -> None:
-        from shell.models import Window
-
-        win = Window()
+        # The stub icons.py imported at load time: other tests replace
+        # sys.modules["shell.models"], so do not import it again here.
+        win = icons.Window()
         win.app_class = "ONLYOFFICE"
         win.title = "token.txt"
         win.pid = None

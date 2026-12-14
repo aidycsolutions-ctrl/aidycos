@@ -104,12 +104,17 @@ class HyprbarsTreeTests(unittest.TestCase):
         text = csd_src.read_text(encoding="utf-8")
         self.assertIn("PLUGIN_INIT", text)
         self.assertIn("0x{:x}", text)
+        # Caption clicks call ventanas.py directly (not the FIFO wrapper).
         conf = conf_in.read_text(encoding="utf-8")
-        self.assertIn("@VENTANAS@ minimize", conf)
-        self.assertIn("@VENTANAS@ max", conf)
+        self.assertIn("python3 @VENTANAS@.py minimize", conf)
+        self.assertIn("python3 @VENTANAS@.py csd-max", conf)
         installer = INSTALLER.read_text(encoding="utf-8")
         self.assertIn("setup-csd-minimize.sh", installer)
-        self.assertIn("jugoo_csd_minimize.conf", installer)
+        self.assertIn("jugoo_csd_minimize.conf", setup.read_text(encoding="utf-8"))
+        # Lua sessions (hyprConfig) configure the plugin from aidycos.lua.
+        layer = (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")
+        self.assertIn('command = ventanas .. " minimize"', layer)
+        self.assertIn('maximize_command = ventanas .. " csd-max"', layer)
 
 
 class HyprbarsSetupLogicTests(unittest.TestCase):

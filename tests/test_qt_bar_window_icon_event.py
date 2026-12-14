@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import unittest
@@ -48,29 +47,26 @@ class QtBarWindowIconEventTest(unittest.TestCase):
         (INSTALLED_JUGOO / "shell/qt/bridge/protocol.py").is_file(),
         "Jugoo Qt no está instalado",
     )
-    def test_installed_protocol_encodes_window_icon_after_patch(self) -> None:
-        overlay = _load_overlay()
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            protocol = root / "shell/qt/bridge/protocol.py"
-            protocol.parent.mkdir(parents=True)
-            shutil.copy2(INSTALLED_JUGOO / "shell/qt/bridge/protocol.py", protocol)
-            overlay.install_qt_bar_window_icon_event(root)
-            # protocol.py only needs the standard library: load it on its own.
-            spec = importlib.util.spec_from_file_location("_jugoo_bridge_protocol", protocol)
-            assert spec and spec.loader
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[spec.name] = module
-            try:
-                spec.loader.exec_module(module)
-                click = {"kind": "window_icon", "target": "workspace:1", "button": 1}
-                module.encode_message(
-                    module.Message(op="bar.event", payload={**click, "address": "0x55d4c8a0b2f0"})
-                )
-                with self.assertRaises(module.BridgeError):
-                    module.encode_message(module.Message(op="bar.event", payload=click))
-            finally:
-                sys.modules.pop(spec.name, None)
+    def test_installed_protocol_accepts_window_icon(self) -> None:
+        # The fork aidycsolutions-ctrl/jugoo integrates the overlay: AidyCOS no
+        # longer patches the installed Jugoo, so its protocol must accept the
+        # click WorkspaceStrip.qml sends for a window icon.
+        protocol = INSTALLED_JUGOO / "shell/qt/bridge/protocol.py"
+        spec = importlib.util.spec_from_file_location("_jugoo_bridge_protocol", protocol)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+            click = {"kind": "window_icon", "target": "workspace:1", "button": 1}
+            module.encode_message(
+                module.Message(op="bar.event", payload={**click, "address": "0x55d4c8a0b2f0"})
+            )
+            with self.assertRaises(module.BridgeError):
+                module.encode_message(module.Message(op="bar.event", payload=click))
+        finally:
+            sys.modules.pop(spec.name, None)
+
 
 if __name__ == "__main__":
     unittest.main()

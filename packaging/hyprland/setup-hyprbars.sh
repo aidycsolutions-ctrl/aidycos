@@ -180,7 +180,7 @@ hyprutils_has_explicit_bool() {
     else
         return 1
     fi
-    grep -qE '[[:space:]]explicit[[:space:]]+operator[[:space:]]+bool[[:space:]]*\(' "$header"
+    grep -qE '(^|[[:space:]])explicit[[:space:]]+operator[[:space:]]+bool[[:space:]]*\(' "$header"
 }
 
 needs_build=0

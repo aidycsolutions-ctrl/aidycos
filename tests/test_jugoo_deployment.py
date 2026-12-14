@@ -95,25 +95,32 @@ class JugooDeploymentTests(unittest.TestCase):
         self.assertIn("OPT_JUGOO=/opt/aidyc/jugoo", launcher)
         self.assertIn("python3 -m shell \"$@\"", launcher)
         self.assertIn("ExecStart=/usr/local/bin/jugoo --task-watcher", service)
-        self.assertIn("exec-once = /usr/local/bin/jugoo", installer)
-        self.assertIn("feature/atajos-aidyc-escritorio", installer)
+        # hyprConfig starts ~/.local/bin/jugoo: apply-hypr-config.py points it
+        # at the system launcher.
+        apply_hypr = (ROOT / "scripts" / "apply-hypr-config.py").read_text(encoding="utf-8")
+        self.assertIn('Path("/usr/local/bin/jugoo")', apply_hypr)
+        self.assertIn("shim.symlink_to(system_jugoo)", apply_hypr)
+        self.assertIn('jugoo_ref="${AIDYCOS_JUGOO_REF:-main}"', installer)
         self.assertLess(
             installer.index('sudo chmod -R a+rX "${jugoo_dir}"'),
             installer.index('(cd "${jugoo_dir}" && python3 -m shell --install)'),
         )
         self.assertIn("seed-desktop-defaults.py", installer)
-        self.assertIn("bind = ALT, F4, exec, jugoo action session", installer)
-        self.assertIn("bind = SUPER, SPACE, exec, jugoo action launcher", installer)
-        self.assertIn("bind = SUPER, E, exec, aidycexplorer", installer)
-        self.assertIn("aidycos-download-dir", installer)
-        self.assertIn("exec-once = /usr/local/bin/aidycos-download-dir ensure", installer)
-        self.assertIn("exec-once = /usr/local/bin/aidycos-download-dir watch", installer)
-        self.assertIn("exec-once = /usr/local/bin/aidycos-aidyc-autostart", installer)
-        # Duplicate Super+Space (hyprland.conf + aidycos.conf) toggles twice → no-op.
-        self.assertIn("Super+Space launcher duplicado eliminado", installer)
+        # Binds and autostart of the AidyCOS layer (Lua, on top of hyprConfig).
+        layer = (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")
+        self.assertIn('bind_free("ALT + F4", jugoo("session"))', layer)
+        self.assertIn('FILE_MANAGER = "aidycexplorer"', layer)
+        # One Super+Space launcher only: a second bind would toggle it twice.
+        self.assertEqual(layer.count('"SUPER + Space"'), 1)
+        self.assertIn('bind_free("SUPER + Space", jugoo("launcher"))', layer)
+        self.assertIn('hl.exec_cmd("/usr/local/bin/aidycos-download-dir ensure")', layer)
+        self.assertIn('hl.exec_cmd("/usr/local/bin/aidycos-download-dir watch")', layer)
+        self.assertIn('hl.exec_cmd("/usr/local/bin/aidycos-aidyc-autostart")', layer)
         self.assertIn("org.freedesktop.ibus.general.hotkey triggers", installer)
-        self.assertNotIn("bind = CTRL, SPACE, exec, jugoo action launcher", installer)
-        self.assertNotIn("bind = CTRL, E, exec, /usr/bin/env GDK_BACKEND=wayland /usr/bin/thunar", installer)
+        for text in (installer, layer):
+            self.assertNotIn("CTRL + Space", text)
+            self.assertNotIn("bind = CTRL, SPACE, exec, jugoo action launcher", text)
+            self.assertNotIn("bind = CTRL, E, exec, /usr/bin/env GDK_BACKEND=wayland /usr/bin/thunar", text)
         self.assertIn("aidycos-impresoras.desktop", installer)
         self.assertIn("aidycos-paquetes.desktop", installer)
         self.assertIn("aidycos-onlyoffice.desktop", installer)
