@@ -106,6 +106,65 @@ class KeyboardTests(unittest.TestCase):
             self.assertIsNone(apply_hypr_config.layout_from_classic(Path(tmp)))
 
 
+@unittest.skipUnless(shutil.which("git"), "git no instalado")
+class CompatTests(unittest.TestCase):
+    """hyprConfig on Hyprland 0.55: optional modules, hyprfocus and hypridle."""
+
+    def _git(self, cwd: Path, *args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(cwd), *args],
+                       check=True, capture_output=True)
+
+    def test_update_keeps_jugoo_hypridle_and_reapplies_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            upstream = root / "upstream"
+            (upstream / "config").mkdir(parents=True)
+            self._git(upstream, "init", "-q", "-b", "main")
+            (upstream / "config" / "hyprfocus.lua").write_text(
+                "for _, plugin in ipairs(hl.get_loaded_plugins() or {}) do end\n", encoding="utf-8")
+            (upstream / "hypridle.conf").write_text(
+                "lock_cmd = /home/carlosjgo/.local/bin/jugoo --hyprlock\n", encoding="utf-8")
+            self._git(upstream, "add", ".")
+            self._git(upstream, "commit", "-q", "-m", "uno")
+            hypr = root / "home" / ".config" / "hypr"
+            subprocess.run(["git", "clone", "-q", str(upstream), str(hypr)], check=True)
+
+            with unittest.mock.patch.multiple(apply_hypr_config, HYPR_DIR=hypr, HOME=root / "home",
+                                              HYPR_REF="main", DRY_RUN=False):
+                apply_hypr_config.apply_compat()
+                idle = (hypr / "hypridle.conf").read_text(encoding="utf-8")
+                self.assertIn(str(root / "home" / ".local" / "bin" / "jugoo"), idle)
+                self.assertNotIn("carlosjgo", idle)
+                self.assertIn("hl.get_loaded_plugins and", (hypr / "config" / "hyprfocus.lua").read_text())
+                for name in apply_hypr_config.OPTIONAL_MODULES:
+                    self.assertTrue((hypr / name).is_file(), name)
+
+                # Jugoo rewrites hypridle.conf; upstream moves on.
+                (hypr / "hypridle.conf").write_text("lock_cmd = mio\n", encoding="utf-8")
+                (hypr / "config" / "local.lua").write_text("-- mío\n", encoding="utf-8")
+                (upstream / "nuevo.lua").write_text("-- dos\n", encoding="utf-8")
+                self._git(upstream, "add", ".")
+                self._git(upstream, "commit", "-q", "-m", "dos")
+
+                apply_hypr_config.update_checkout()
+                apply_hypr_config.apply_compat()
+
+            self.assertTrue((hypr / "nuevo.lua").is_file())
+            self.assertEqual((hypr / "hypridle.conf").read_text(encoding="utf-8"), "lock_cmd = mio\n")
+            self.assertEqual((hypr / "config" / "local.lua").read_text(encoding="utf-8"), "-- mío\n")
+            self.assertIn("hl.get_loaded_plugins and", (hypr / "config" / "hyprfocus.lua").read_text())
+            # Neither the compat patch nor Jugoo's hypridle count as local changes.
+            self.assertEqual(list((root / "home" / ".config").glob("hypr.aidycos-cambios-*")), [])
+
+    def test_layer_survives_hyprland_without_get_loaded_plugins(self) -> None:
+        text = (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")
+        self.assertIn("if hl.get_loaded_plugins then", text)
+        self.assertEqual(text.count("hl.get_loaded_plugins()"), 1)
+        # Lua spells plugin names with «_»: «csd-minimize» is an unknown config key.
+        self.assertIn("csd_minimize = {", text)
+        self.assertNotIn('["csd-minimize"] = {', text)
+
+
 class ProfileLayerTests(unittest.TestCase):
     def test_layer_keeps_hyprconfig_binds(self) -> None:
         text = (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")

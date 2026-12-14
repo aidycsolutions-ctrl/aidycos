@@ -7,7 +7,7 @@
 AIDYCOS_HYPR_REF). Every run fast-forwards it; local edits to tracked files are
 saved to a backup and discarded, because hyprConfig is the source of truth.
 Per-machine settings belong in config/local_variables.lua and config/local.lua,
-which git ignores and this script never touches.
+which git ignores: this script only creates them empty when missing.
 
 The first run moves the old ~/.config/hypr (classic hyprland.conf) aside to
 ~/.config/hypr.aidycos-backup-<fecha> and keeps its keyboard layout.
@@ -57,6 +57,30 @@ EXCLUDES = (
 )
 
 DRY_RUN = False
+
+# Optional modules hyprland.lua loads with pcall(require, …). Hyprland 0.55 still
+# reports a missing one as a config error, so an empty one is created (never
+# replaced: they are the user's, or Jugoo rewrites them whole).
+OPTIONAL_MODULES = {
+    "config/local_variables.lua": "-- Variables de este equipo (navegador, modo del monitor…). Fuera de git.\n",
+    "config/local.lua": "-- Ajustes propios de este equipo (teclado, dispositivos…). Fuera de git.\n",
+    "config/jugoo_atajos.lua": "-- Atajos personalizados: lo reescribe Jugoo (Configuración → Atajos).\n",
+}
+
+# Tracked files Jugoo rewrites for this machine (lock command, timeouts): their
+# local copy is kept across updates instead of being backed up and reset.
+MACHINE_FILES = ("hypridle.conf",)
+_FOREIGN_JUGOO_RE = re.compile(r"/home/[^/\s]+/\.local/bin/jugoo\b")
+
+# hyprConfig follows Hyprland git; these keep it loading on older releases
+# (Hyprland 0.55 has no hl.get_loaded_plugins). Applied after every update and
+# undone before the next one, so they never count as local changes.
+COMPAT_PATCHES = {
+    "config/hyprfocus.lua": (
+        ("ipairs(hl.get_loaded_plugins() or {})",
+         "ipairs((hl.get_loaded_plugins and hl.get_loaded_plugins()) or {})"),
+    ),
+}
 
 
 def log(message: str) -> None:
@@ -154,10 +178,25 @@ def adopt_checkout() -> None:
     run("git", "clone", "--branch", HYPR_REF, HYPR_REPO, str(HYPR_DIR))
 
 
+def tracked_changes() -> list[str]:
+    status = git("status", "--porcelain", "--untracked-files=no").stdout
+    return [line[3:].strip() for line in status.splitlines() if line.strip()]
+
+
 def update_checkout() -> None:
     git("fetch", "--prune", "origin", HYPR_REF)
     target = f"origin/{HYPR_REF}"
-    changed = git("status", "--porcelain", "--untracked-files=no").stdout.strip()
+    pending = set(tracked_changes())
+    # Our own compat patches are not the user's changes: undo them first.
+    for name in COMPAT_PATCHES:
+        if name in pending:
+            git("checkout", "--", name)
+    machine = {
+        name: (HYPR_DIR / name).read_bytes()
+        for name in MACHINE_FILES
+        if name in pending and (HYPR_DIR / name).is_file()
+    }
+    changed = [name for name in tracked_changes() if name not in MACHINE_FILES]
     if changed:
         backup = HYPR_DIR.with_name(f"hypr.aidycos-cambios-{stamp()}")
         log(f"había cambios locales en archivos de hyprConfig: copia en {backup}")
@@ -167,6 +206,41 @@ def update_checkout() -> None:
     if current != HYPR_REF:
         git("checkout", "-B", HYPR_REF, target)
     git("reset", "--hard", target)
+    if not DRY_RUN:
+        for name, content in machine.items():
+            (HYPR_DIR / name).write_bytes(content)
+
+
+def apply_compat() -> None:
+    """Optional modules and compat patches for the installed Hyprland."""
+    if DRY_RUN:
+        log("(prueba) módulos opcionales y parches de compatibilidad")
+        return
+    for name, text in OPTIONAL_MODULES.items():
+        path = HYPR_DIR / name
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+    for name, replacements in COMPAT_PATCHES.items():
+        path = HYPR_DIR / name
+        if not path.is_file():
+            continue
+        original = path.read_text(encoding="utf-8")
+        patched = original
+        for old, new in replacements:
+            patched = patched.replace(old, new)
+        if patched != original:
+            path.write_text(patched, encoding="utf-8")
+            log(f"compatibilidad: {name}")
+    # A fresh checkout points the lock command at Carlos' home until Jugoo
+    # rewrites hypridle.conf: use this user's ~/.local/bin/jugoo (the shim).
+    for name in MACHINE_FILES:
+        path = HYPR_DIR / name
+        if path.is_file():
+            original = path.read_text(encoding="utf-8")
+            fixed = _FOREIGN_JUGOO_RE.sub(str(HOME / ".local" / "bin" / "jugoo"), original)
+            if fixed != original:
+                path.write_text(fixed, encoding="utf-8")
 
 
 def write_excludes() -> None:
@@ -251,6 +325,7 @@ def main(argv: list[str]) -> int:
         else:
             adopt_checkout()
         write_excludes()
+        apply_compat()
         install_layer(args.polkit_agent)
     except subprocess.CalledProcessError as error:
         print(f"hypr: falló {' '.join(error.cmd)}\n{error.stderr}", file=sys.stderr)

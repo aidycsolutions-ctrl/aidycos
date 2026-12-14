@@ -93,13 +93,29 @@ local function jugoo(action)
     return exec("jugoo action " .. action)
 end
 
+-- Una clave que cada plugin registra al cargarse (para Hyprland sin
+-- hl.get_loaded_plugins, como 0.55: get_config da nil si la clave no existe).
+-- En Lua el guion de un nombre se escribe con guion bajo (csd_minimize).
+local PLUGIN_PROBE = {
+    hyprbars = "plugin.hyprbars.bar_height",
+    ["csd-minimize"] = "plugin.csd_minimize.command",
+}
+
 local function plugin_loaded(name)
-    for _, plugin in ipairs(hl.get_loaded_plugins() or {}) do
-        if (plugin.name or ""):lower() == name then
-            return true
+    if hl.get_loaded_plugins then
+        for _, plugin in ipairs(hl.get_loaded_plugins() or {}) do
+            if (plugin.name or ""):lower() == name then
+                return true
+            end
         end
+        return false
     end
-    return false
+    local key = PLUGIN_PROBE[name]
+    if not key then
+        return false
+    end
+    local ok, value = pcall(hl.get_config, key)
+    return ok and value ~= nil
 end
 
 local function csd_classes()
@@ -160,7 +176,9 @@ local function apply_csd_minimize()
     local ventanas = "python3 " .. JV .. ".py"
     hl.config({
         plugin = {
-            ["csd-minimize"] = {
+            -- «plugin:csd-minimize:…»: en Lua, csd_minimize (con guion da
+            -- «unknown config key»).
+            csd_minimize = {
                 command = ventanas .. " minimize",
                 maximize_command = ventanas .. " csd-max",
                 unmaximize_command = ventanas .. " unmax",
