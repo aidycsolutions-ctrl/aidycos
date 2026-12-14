@@ -106,7 +106,6 @@ def logout() -> tuple[bool, str]:
 
 def _terminal_prefixes() -> list[list[str]]:
     mapping = (
-        ("foot", ["-e"]),
         ("kitty", []),
         ("alacritty", ["-e"]),
         ("xfce4-terminal", ["-e"]),

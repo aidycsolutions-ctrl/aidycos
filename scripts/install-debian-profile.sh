@@ -1807,7 +1807,7 @@ misc {
 exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DISPLAY
 exec-once = /usr/local/bin/jugoo
 bind = SUPER, Q, killactive
-bind = SUPER, RETURN, exec, foot
+bind = SUPER, RETURN, exec, kitty
 bind = SUPER, M, exit
 EOF
   echo "Configuración base creada en ${HYPR_CONF}"

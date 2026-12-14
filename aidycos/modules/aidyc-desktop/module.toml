@@ -20,7 +20,10 @@ apt = [
   "gir1.2-dbusmenu-gtk3-0.4",
   "gir1.2-gtk-3.0",
   "gir1.2-gtklayershell-0.1",
-  "foot",
+  # Terminal predeterminada: kitty con fish y fastfetch.
+  "kitty",
+  "fish",
+  "fastfetch",
   "grim",
   # Wayland desktop video capture plus a lightweight webcam bubble preview.
   "wf-recorder",

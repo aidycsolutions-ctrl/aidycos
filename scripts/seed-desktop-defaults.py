@@ -125,7 +125,7 @@ def default_icons(home: Path) -> list[dict[str, object]]:
         ("AidyShare", "application", "aidyshare", "aidyshare"),
         ("Firefox", "application", "firefox-esr", "firefox-esr"),
         ("AidyCExplorer", "application", "aidycexplorer", "aidycexplorer"),
-        ("Terminal", "application", "foot", "utilities-terminal"),
+        ("Terminal", "application", "kitty", "utilities-terminal"),
         ("Calculadora", "application", "aidycalc", "aidycalc"),
         ("AidyPaint", "application", "aidypaint", "aidypaint"),
         ("Instalar paquetes", "application", "aidycos-paquetes", "system-software-install"),
@@ -136,7 +136,7 @@ def default_icons(home: Path) -> list[dict[str, object]]:
             if target == "firefox-esr" and _app_exists("firefox"):
                 target = "firefox"
                 icon = "firefox"
-            elif target == "foot" and _app_exists("xfce4-terminal"):
+            elif target == "kitty" and _app_exists("xfce4-terminal"):
                 target = "xfce4-terminal"
             else:
                 continue

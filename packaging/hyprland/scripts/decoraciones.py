@@ -47,7 +47,7 @@ _FORCE_HYPRBARS_CLASS = frozenset(
         "aidycalc",
         "aidypaint",
         "aidycexplorer",
-        "foot",
+        "kitty",
         "thunar",
         "xfce4-terminal",
         "desktopeditors",

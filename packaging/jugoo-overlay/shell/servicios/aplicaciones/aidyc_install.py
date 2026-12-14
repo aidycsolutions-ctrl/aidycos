@@ -27,7 +27,6 @@ _INSTALL_PATHS = (
     Path("/opt/aidyc/AidyC/AidyC"),
 )
 _TERMINALS = (
-    "foot",
     "kitty",
     "alacritty",
     "gnome-terminal",

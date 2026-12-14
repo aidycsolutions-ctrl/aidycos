@@ -30,7 +30,7 @@ class SeedDesktopDefaultsTests(unittest.TestCase):
             for name in (
                 "aidychat.desktop",
                 "firefox-esr.desktop",
-                "foot.desktop",
+                "kitty.desktop",
                 "aidycos-paquetes.desktop",
                 "aidycos-onlyoffice.desktop",
             ):

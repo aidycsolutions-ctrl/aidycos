@@ -28,7 +28,7 @@ class DecoracionesTests(unittest.TestCase):
         self.assertTrue(decoraciones.client_draws_title_buttons(class_name="cursor"))
 
     def test_non_csd_keeps_hyprbars(self) -> None:
-        self.assertFalse(decoraciones.client_draws_title_buttons(class_name="foot"))
+        self.assertFalse(decoraciones.client_draws_title_buttons(class_name="kitty"))
         self.assertFalse(decoraciones.client_draws_title_buttons(class_name="thunar"))
         self.assertFalse(decoraciones.client_draws_title_buttons(class_name="aidycexplorer"))
         self.assertFalse(decoraciones.client_draws_title_buttons(class_name="aidychat"))
@@ -58,14 +58,14 @@ class DecoracionesTests(unittest.TestCase):
         )
 
     def test_updated_rules_prunes_stale_false_positives(self) -> None:
-        previous = decoraciones.render_csd_rules(["firefox-esr", "zenity", "foot"])
+        previous = decoraciones.render_csd_rules(["firefox-esr", "zenity", "kitty"])
         rendered = decoraciones.updated_rules(previous, ["firefox-esr"])
         self.assertIsNotNone(rendered)
         assert rendered is not None
         classes = decoraciones.classes_in_rules(rendered)
         self.assertEqual(classes, {"firefox-esr"})
         self.assertNotIn("zenity", classes)
-        self.assertNotIn("foot", classes)
+        self.assertNotIn("kitty", classes)
 
     def test_updated_rules_keeps_open_executable_detections(self) -> None:
         previous = decoraciones.render_csd_rules(["firefox-esr"])
