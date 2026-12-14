@@ -8,7 +8,13 @@ import sys
 from . import __version__
 from .config import add_favorite, load_config
 from .gitops import find_git_root, repo_status
-from .github_auth import auth_status, logout, setup_git_credentials, start_login_flow
+from .github_auth import (
+    auth_status,
+    login_in_this_terminal,
+    logout,
+    setup_git_credentials,
+    start_login_flow,
+)
 from .compile import compile_aidyc, detect_build_profile
 from .licenses import fetch_negocios, filter_negocios
 from .publish import deploy_only, detect_deploy_profile, publish_repo
@@ -17,7 +23,7 @@ from .publish import deploy_only, detect_deploy_profile, publish_repo
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="aidyship",
-        description="Commit y push rápido a GitHub para AidyCOS",
+        description="Commit y push rápido a GitHub en Linux",
     )
     parser.add_argument("--version", action="version", version=f"aidyship {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -62,7 +68,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.cmd == "login":
-        ok, detail = start_login_flow()
+        if sys.stdin.isatty():
+            ok, detail = login_in_this_terminal()
+        else:
+            ok, detail = start_login_flow()
         print(detail)
         return 0 if ok else 1
 
