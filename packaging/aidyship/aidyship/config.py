@@ -32,17 +32,32 @@ class ShipConfig:
         raw = data or {}
         favorites: list[str] = []
         for item in raw.get("favorites") or []:
-            text = str(item).strip()
+            text = _real_path(item)
             if text and text not in favorites:
                 favorites.append(text)
         linux = raw.get("last_linux", True)
         return cls(
             favorites=favorites,
-            last_repo=str(raw.get("last_repo") or "").strip(),
+            last_repo=_real_path(raw.get("last_repo")),
             server_url=str(raw.get("server_url") or "").strip(),
             last_compile_version=str(raw.get("last_compile_version") or "").strip(),
             last_linux=bool(linux) if not isinstance(linux, str) else linux.lower() not in {"0", "false", "no"},
         )
+
+
+def _real_path(value: Any) -> str:
+    """Absolute path with symlinks resolved, so one repo is one favorite.
+
+    A favorite saved through a symlink used to look like a second repo, and
+    «Quitar» could not remove it (removal compares resolved paths).
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        return str(Path(text).expanduser().resolve())
+    except (OSError, RuntimeError):
+        return text
 
 
 def load_config() -> ShipConfig:
@@ -68,7 +83,7 @@ def save_config(cfg: ShipConfig) -> None:
 
 
 def add_favorite(cfg: ShipConfig, repo: Path | str) -> ShipConfig:
-    resolved = str(Path(repo).expanduser().resolve())
+    resolved = _real_path(repo)
     favorites = [resolved] + [item for item in cfg.favorites if item != resolved]
     cfg.favorites = favorites[:24]
     cfg.last_repo = resolved
@@ -77,8 +92,11 @@ def add_favorite(cfg: ShipConfig, repo: Path | str) -> ShipConfig:
 
 
 def remove_favorite(cfg: ShipConfig, repo: Path | str) -> ShipConfig:
-    resolved = str(Path(repo).expanduser().resolve())
-    cfg.favorites = [item for item in cfg.favorites if item != resolved]
+    raw = str(repo).strip()
+    resolved = _real_path(repo)
+    cfg.favorites = [
+        item for item in cfg.favorites if item != raw and _real_path(item) != resolved
+    ]
     if cfg.last_repo == resolved:
         cfg.last_repo = cfg.favorites[0] if cfg.favorites else ""
     save_config(cfg)

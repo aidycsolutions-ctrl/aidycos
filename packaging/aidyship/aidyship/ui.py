@@ -12,6 +12,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
+from .barra import bar_for, load_prueba, probar_en_barra, quitar_prueba
 from .branding import apply_aidyship_branding, load_logo_pixbuf
 from .compile import BuildProfile, compile_aidyc, detect_build_profile
 from .config import ShipConfig, add_favorite, load_config, remove_favorite, save_config
@@ -260,6 +261,19 @@ class ShipWindow(Gtk.Window):
         self.btn_select_none = Gtk.Button(label="Desmarcar")
         self.btn_select_none.connect("clicked", lambda *_: self._set_all_checks(False))
         tools.pack_start(self.btn_select_none, False, False, 0)
+        # Solo en el checkout de trabajo de Jugoo (otro worktree de la barra).
+        self.btn_test_bar = Gtk.Button(label="Probar en la barra")
+        self.btn_test_bar.set_tooltip_text(
+            "Junta los commits de esta rama en la barra Jugoo que usa AidyCOS y la reinicia"
+        )
+        self.btn_test_bar.get_style_context().add_class("ship-accent")
+        self.btn_test_bar.connect("clicked", self._on_test_bar)
+        tools.pack_start(self.btn_test_bar, False, False, 0)
+        self.btn_undo_bar = Gtk.Button(label="Quitar prueba")
+        self.btn_undo_bar.set_tooltip_text("Devuelve la barra a como estaba antes de probar")
+        self.btn_undo_bar.connect("clicked", self._on_undo_bar)
+        tools.pack_start(self.btn_undo_bar, False, False, 0)
+        self.bar_target: Path | None = None
 
         paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
         main.pack_start(paned, True, True, 0)
@@ -425,8 +439,54 @@ class ShipWindow(Gtk.Window):
             self.btn_select_none,
             self.btn_compile,
             self.btn_reload_padres,
+            self.btn_test_bar,
+            self.btn_undo_bar,
         ):
             widget.set_sensitive(not busy)
+
+    def _sync_bar_buttons(self) -> None:
+        for widget, visible in (
+            (self.btn_test_bar, self.bar_target is not None),
+            (self.btn_undo_bar, self.bar_target is not None and load_prueba() is not None),
+        ):
+            widget.set_no_show_all(not visible)
+            if visible:
+                widget.show()
+            else:
+                widget.hide()
+
+    def _on_test_bar(self, *_args) -> None:
+        if self._busy or self.repo is None or self.bar_target is None:
+            return
+        repo = self.repo
+        self._set_busy(True)
+        self._set_notice("Probando en la barra…")
+
+        def work() -> None:
+            ok, detail = probar_en_barra(repo)
+            GLib.idle_add(self._finish_bar_op, ok, detail)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_undo_bar(self, *_args) -> None:
+        if self._busy:
+            return
+        self._set_busy(True)
+        self._set_notice("Quitando la prueba de la barra…")
+
+        def work() -> None:
+            ok, detail = quitar_prueba()
+            GLib.idle_add(self._finish_bar_op, ok, detail)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_bar_op(self, ok: bool, detail: str) -> bool:
+        self._set_busy(False)
+        self._set_notice(detail, ok=ok)
+        self._sync_bar_buttons()
+        if ok:
+            self._notify(detail)
+        return False
 
     def _set_deploy_buttons_visible(self, visible: bool) -> None:
         for widget in (self.btn_publish, self.btn_publish_deploy, self.btn_deploy):
@@ -771,6 +831,8 @@ class ShipWindow(Gtk.Window):
             self.build_profile = None
             self._set_deploy_buttons_visible(False)
             self._set_compile_visible(False)
+            self.bar_target = None
+            self._sync_bar_buttons()
             self.repo_meta.set_text("Elige o añade un repositorio")
             self._clear_files()
         self._set_notice("Favorito eliminado.")
@@ -785,6 +847,8 @@ class ShipWindow(Gtk.Window):
         self.build_profile = detect_build_profile(root)
         self._set_deploy_buttons_visible(bool(self.deploy_profile and self.deploy_profile.can_deploy))
         self._set_compile_visible(self.build_profile is not None)
+        self.bar_target = bar_for(root)
+        self._sync_bar_buttons()
         if self.build_profile is not None and not self._negocios:
             self._on_reload_padres()
         self.cfg.last_repo = str(root)
@@ -1009,5 +1073,6 @@ def run_ui() -> int:
     if not win.session.logged_in:
         win.btn_logout.hide()
     win._set_deploy_buttons_visible(bool(win.deploy_profile and win.deploy_profile.can_deploy))
+    win._sync_bar_buttons()
     Gtk.main()
     return 0
