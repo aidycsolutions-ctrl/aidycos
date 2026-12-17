@@ -5,3 +5,6 @@ build/
 dist/
 *.egg-info/
 .pytest_cache/
+
+# Checkout de desarrollo de Jugoo (repo propio, no submódulo)
+/jugoo/
