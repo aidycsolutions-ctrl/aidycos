@@ -26,6 +26,13 @@ class DecoracionesTests(unittest.TestCase):
         )
         self.assertTrue(decoraciones.client_draws_title_buttons(class_name="gnome-disks"))
         self.assertTrue(decoraciones.client_draws_title_buttons(class_name="cursor"))
+        self.assertTrue(decoraciones.client_draws_title_buttons(class_name="com.anthropic.Claude"))
+        self.assertTrue(
+            decoraciones.client_draws_title_buttons(
+                class_name="unknown",
+                executable="/usr/lib/claude-desktop/claude-desktop",
+            )
+        )
 
     def test_non_csd_keeps_hyprbars(self) -> None:
         self.assertFalse(decoraciones.client_draws_title_buttons(class_name="kitty"))
