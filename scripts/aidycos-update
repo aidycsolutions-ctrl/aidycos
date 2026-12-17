@@ -371,7 +371,20 @@ GUI_APPLY=$(printf '%q' "${gui_apply}")
 REAL_SUDO=$(printf '%q' "${real_sudo}")
 
 refresh_pid=""
+# Círculo de descargas de Jugoo: la actualización ocupa su parte mientras
+# dure (sin porcentaje propio; las descargas de apt llevan el suyo).
+PROGRESO_DIR="\${XDG_RUNTIME_DIR:-/run/user/\$(id -u)}/jugoo/progreso"
+PROGRESO_FILE="\${PROGRESO_DIR}/aidycos-update.json"
+progreso_inicio() {
+  mkdir -p "\${PROGRESO_DIR}" 2>/dev/null || return 0
+  printf '{"titulo":"AidyCOS","progreso":null}\\n' >"\${PROGRESO_FILE}.tmp" 2>/dev/null \\
+    && mv -f "\${PROGRESO_FILE}.tmp" "\${PROGRESO_FILE}" 2>/dev/null || true
+}
+progreso_fin() {
+  rm -f "\${PROGRESO_FILE}" "\${PROGRESO_FILE}.tmp" 2>/dev/null || true
+}
 cleanup() {
+  progreso_fin
   cd "\${HOME:-/}" 2>/dev/null || cd / || true
   if [[ -n "\${refresh_pid}" ]]; then
     kill "\${refresh_pid}" 2>/dev/null || true
@@ -405,6 +418,7 @@ if ! acquire_update_lock; then
 fi
 
 run_update() {
+  progreso_inicio
   echo "Actualización de AidyCOS"
   echo "Descargando revisión \${LATEST:0:8}…"
   local archive source_dir installer
