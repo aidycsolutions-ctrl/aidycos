@@ -480,6 +480,10 @@ install_jugoo() {
     install -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/widgets/aplicaciones/launcher.py" \
       "${HOME}/.local/share/aidycos/patches/launcher.py"
   fi
+  sudo install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/bar_icons.py" \
+    "${jugoo_dir}/shell/bar_icons.py"
+  sudo install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/user_icon_paths.py" \
+    "${jugoo_dir}/shell/user_icon_paths.py"
   if [[ -f "${ROOT}/packaging/jugoo-overlay/patches/jugoo_aidycos_boot.py" ]]; then
     install -m 0644 "${ROOT}/packaging/jugoo-overlay/patches/jugoo_aidycos_boot.py" \
       "${HOME}/.local/share/aidycos/patches/jugoo_aidycos_boot.py"
