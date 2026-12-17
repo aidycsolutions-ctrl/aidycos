@@ -517,10 +517,22 @@ install_jugoo() {
     install -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/widgets/aplicaciones/launcher.py" \
       "${HOME}/.local/share/aidycos/patches/launcher.py"
   fi
-  sudo install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/bar_icons.py" \
-    "${jugoo_dir}/shell/bar_icons.py"
-  sudo install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/user_icon_paths.py" \
-    "${jugoo_dir}/shell/user_icon_paths.py"
+  # jugoo_dir puede ser un checkout del usuario (jugoo-source): ahí no se usa
+  # sudo, para no dejar archivos de root ni ensuciar el árbol de git.
+  local overlay_file
+  for overlay_file in bar_icons.py user_icon_paths.py; do
+    if cmp -s "${ROOT}/packaging/jugoo-overlay/shell/${overlay_file}" \
+      "${jugoo_dir}/shell/${overlay_file}"; then
+      continue
+    fi
+    if [[ -w "${jugoo_dir}/shell" ]]; then
+      install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/${overlay_file}" \
+        "${jugoo_dir}/shell/${overlay_file}"
+    else
+      sudo install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/${overlay_file}" \
+        "${jugoo_dir}/shell/${overlay_file}"
+    fi
+  done
   if [[ -f "${ROOT}/packaging/jugoo-overlay/patches/jugoo_aidycos_boot.py" ]]; then
     install -m 0644 "${ROOT}/packaging/jugoo-overlay/patches/jugoo_aidycos_boot.py" \
       "${HOME}/.local/share/aidycos/patches/jugoo_aidycos_boot.py"
