@@ -498,7 +498,9 @@ class ShipWindow(Gtk.Window):
     def _set_compile_visible(self, visible: bool) -> None:
         self.compile_box.set_no_show_all(not visible)
         if visible:
-            self.compile_box.show()
+            # show_all: si la sección estaba oculta cuando la ventana hizo
+            # show_all(), sus hijos nunca se mostraron y el expander se abriría vacío.
+            self.compile_box.show_all()
         else:
             self.compile_box.hide()
 
