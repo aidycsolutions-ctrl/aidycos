@@ -1,4 +1,4 @@
-"""Minimize/focus helpers for floating Hyprland windows."""
+"""Minimize/focus/placement helpers for Hyprland windows (ventanas.py)."""
 
 from __future__ import annotations
 
@@ -464,6 +464,57 @@ class CoversShellBarTests(unittest.TestCase):
         with mock.patch.object(ventanas, "monitor_by_id", return_value={"x": 0, "y": 0, "width": 1920, "height": 1080, "reserved": [0, 57, 0, 0]}):
             with mock.patch.object(ventanas, "window_bar_height", return_value=28):
                 self.assertTrue(ventanas.covers_shell_bar(window))
+
+
+
+class TiledWindowsStayTiledTests(unittest.TestCase):
+    """Normal windows tile: ventanas.py must never float them on its own."""
+
+    def _tiled(self, class_name: str, fullscreen: int = 0) -> dict:
+        window = _window("0xtile", class_name=class_name, title="Página")
+        window["floating"] = False
+        window["fullscreen"] = fullscreen
+        return window
+
+    def test_open_tiled_browser_is_not_floated(self) -> None:
+        browser = self._tiled("google-chrome")
+        with mock.patch.object(ventanas, "find_window", return_value=browser), \
+                mock.patch.object(ventanas, "sync_titlebars"), \
+                mock.patch.object(ventanas, "_schedule_auto_max"), \
+                mock.patch.object(ventanas, "dispatch") as dispatch, \
+                mock.patch.object(ventanas, "request") as request, \
+                mock.patch.object(ventanas, "cmd_snap") as snap:
+            ventanas.on_open_window("0xtile")
+        snap.assert_not_called()
+        dispatch.assert_not_called()
+        request.assert_not_called()
+
+    def test_maximized_tiled_browser_is_not_demoted_to_float(self) -> None:
+        browser = self._tiled("firefox", fullscreen=1)
+        with mock.patch.object(ventanas, "request") as request, \
+                mock.patch.object(ventanas, "cmd_snap") as snap:
+            ventanas.demote_browser_compositor_max(browser)
+        request.assert_not_called()
+        snap.assert_not_called()
+
+    def test_fit_to_work_area_ignores_tiled_windows(self) -> None:
+        with mock.patch.object(ventanas, "cmd_snap") as snap:
+            ventanas.fit_to_work_area(self._tiled("thunar"))
+        snap.assert_not_called()
+
+    def test_only_terminal_and_popups_float_in_lua_layer(self) -> None:
+        text = (Path(__file__).resolve().parents[1] / "packaging" / "hyprland" / "aidycos.lua").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn('class = ".*"', text)
+        self.assertNotIn("aidycos-flotantes-por-defecto", text)
+        self.assertIn("aidycos-terminal-flotante", text)
+        self.assertIn("com\\\\.aidycos\\\\.update-question", text)
+        conf = (Path(__file__).resolve().parents[1] / "packaging" / "hyprland" / "config" / "jugoo_ventanas.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("match:class = .*\n", conf)
+        self.assertNotIn("aidycos-firefox-float", conf)
 
 
 if __name__ == "__main__":

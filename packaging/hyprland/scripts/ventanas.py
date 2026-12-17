@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Windows-style window management for floating Hyprland windows (Jugoo).
+"""Windows-style window management for Hyprland windows (Jugoo).
 
-Every window floats; this script arranges them like a classic desktop:
+Normal windows tile; only terminals and pop-ups float. This script never makes
+a tiled window float on its own: it only places windows that already float,
+or the ones the user snaps or arranges explicitly:
 
   minimize [ADDR]        send to special:minimizados
   restore [ADDR]         bring back onto the active desktop
@@ -1403,6 +1405,9 @@ def demote_browser_compositor_max(window: dict[str, Any]) -> None:
     """
     if window is None or not is_csd_browser(window) or is_minimized(window):
         return
+    if not window.get("floating"):
+        # Tiled browser: Hyprland's own maximize is fine; do not float it.
+        return
     if is_true_fullscreen(window):
         # Real F11 (mode 2/3): leave alone.
         return
@@ -1429,6 +1434,9 @@ def fit_to_work_area(window: dict[str, Any]) -> None:
     that used to re-enter this path and spin Chrome/Firefox forever.
     """
     if window is None or is_minimized(window):
+        return
+    if not window.get("floating"):
+        # Tiled windows already live inside the work area.
         return
     if is_true_fullscreen(window):
         return

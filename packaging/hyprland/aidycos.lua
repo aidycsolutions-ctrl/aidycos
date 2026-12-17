@@ -228,15 +228,36 @@ function M.final()
         hl.config({ input = { kb_file = HYPR .. "/aidycos-keymap.xkb" } })
     end
 
-    -- Ventanas flotantes por defecto (escritorio tipo Windows).
-    hl.window_rule({ name = "aidycos-flotantes-por-defecto", match = { class = ".*" }, float = true })
-    -- AidyC: flotante y centrada con el tamaño que ella misma pide; lo demás
-    -- (pantalla completa, maximizar…) lo decide AidyC. Su clase pasa a «aidyc»
-    -- con aidyc-window-brand; sin marcar, Tk la llama «Tk» con título «AidyC…».
-    -- Sus diálogos (clase Tk «Toplevel») los centra ventanas.py por proceso.
-    hl.window_rule({ name = "aidycos-aidyc", match = { class = "(?i)^(aidyc|com\\.aidyc\\.aidyc)$" },
-                     float = true, center = true })
-    hl.window_rule({ name = "aidycos-aidyc-tk", match = { class = "^(Tk|tk)$", title = "^AidyC( [0-9].*| (Login|Bienvenido|Welcome).*)?$" },
+    -- Las ventanas normales (navegadores, explorador, AidyC…) van en mosaico.
+    -- Solo flotan la terminal y las emergentes. Los diálogos con ventana padre
+    -- o tamaño fijo (abrir/guardar, confirmaciones) ya los hace flotar Hyprland.
+    hl.window_rule({
+        name = "aidycos-terminal-flotante",
+        match = { class = "^(kitty|Alacritty|foot|footclient|com\\.mitchellh\\.ghostty|org\\.wezfurlong\\.wezterm|"
+            .. "xterm|XTerm|org\\.gnome\\.Console|org\\.gnome\\.Terminal|gnome-terminal-server|"
+            .. "konsole|org\\.kde\\.konsole|xfce4-terminal|Xfce4-terminal|Tilix|com\\.gexperts\\.Tilix|terminator)$" },
+        float = true,
+    })
+    -- Emergentes: preguntas de AidyCOS (actualizar, apagar), zenity,
+    -- contraseña de administrador y selectores del portal.
+    hl.window_rule({
+        name = "aidycos-emergentes",
+        match = { class = "^(com\\.aidycos\\.update-question|org\\.aidycos\\.Apagar|zenity|Zenity|"
+            .. "hyprpolkitagent|org\\.hyprland\\.polkitagent|polkit-gnome-authentication-agent-1|"
+            .. "lxqt-policykit-agent|xdg-desktop-portal-gtk|xdg-desktop-portal-kde|"
+            .. "org\\.freedesktop\\.impl\\.portal\\.desktop\\.kde)$" },
+        float = true,
+        center = true,
+    })
+    hl.window_rule({
+        name = "aidycos-imagen-en-imagen",
+        match = { title = "^(Picture-in-Picture|Picture in picture|Imagen en imagen)$" },
+        float = true,
+        pin = true,
+    })
+    -- AidyC: su ventana principal va en mosaico; el inicio de sesión y la
+    -- bienvenida (Tk «AidyC Login/Bienvenido») flotan centradas como emergentes.
+    hl.window_rule({ name = "aidycos-aidyc-tk", match = { class = "^(Tk|tk|aidyc|com\\.aidyc\\.aidyc)$", title = "^AidyC (Login|Bienvenido|Welcome).*$" },
                      float = true, center = true })
     for _, title in ipairs({ "Control Center", "Phone Panel", "Phone Pairing", "AI Prompt" }) do
         hl.window_rule({
