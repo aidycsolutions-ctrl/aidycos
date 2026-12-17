@@ -230,6 +230,14 @@ function M.final()
 
     -- Ventanas flotantes por defecto (escritorio tipo Windows).
     hl.window_rule({ name = "aidycos-flotantes-por-defecto", match = { class = ".*" }, float = true })
+    -- AidyC: flotante y centrada con el tamaño que ella misma pide; lo demás
+    -- (pantalla completa, maximizar…) lo decide AidyC. Su clase pasa a «aidyc»
+    -- con aidyc-window-brand; sin marcar, Tk la llama «Tk» con título «AidyC…».
+    -- Sus diálogos (clase Tk «Toplevel») los centra ventanas.py por proceso.
+    hl.window_rule({ name = "aidycos-aidyc", match = { class = "(?i)^(aidyc|com\\.aidyc\\.aidyc)$" },
+                     float = true, center = true })
+    hl.window_rule({ name = "aidycos-aidyc-tk", match = { class = "^(Tk|tk)$", title = "^AidyC( [0-9].*| (Login|Bienvenido|Welcome).*)?$" },
+                     float = true, center = true })
     for _, title in ipairs({ "Control Center", "Phone Panel", "Phone Pairing", "AI Prompt" }) do
         hl.window_rule({
             name = "aidycos-" .. title:lower():gsub(" ", "-"),
