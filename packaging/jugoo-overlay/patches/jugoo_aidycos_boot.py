@@ -4,28 +4,17 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import runpy
+import os
 import sys
 from pathlib import Path
 
 OPT_JUGOO = Path("/opt/aidyc/jugoo")
-USER_JUGOO = Path.home() / ".local/share/aidycos/jugoo"
-
-# Prefer managed /opt so aidycos-update always takes effect. Use the user
-# checkout only while it carries AidyCOS bar modules that /opt does not have
-# yet (no sudo deploy). Same rule as the ``jugoo`` launcher script: a stale
-# user tree must never shadow an up-to-date /opt (that hid new features such
-# as the Super+R app wheel on updated PCs).
-if (
-    (USER_JUGOO / "shell/widgets/barra/host_identity.py").is_file()
-    and not (OPT_JUGOO / "shell/widgets/barra/host_identity.py").is_file()
-):
-    JUGOO_DIR = USER_JUGOO
-elif (OPT_JUGOO / ".aidycos-managed").is_file() and (OPT_JUGOO / "shell").is_dir():
-    JUGOO_DIR = OPT_JUGOO
-elif (USER_JUGOO / "shell").is_dir():
-    JUGOO_DIR = USER_JUGOO
-else:
-    JUGOO_DIR = OPT_JUGOO
+SOURCE = os.environ.get("AIDYCOS_JUGOO_SOURCE", "")
+if not SOURCE:
+    raise SystemExit("aidycos: el lanzador no definió AIDYCOS_JUGOO_SOURCE")
+JUGOO_DIR = Path(SOURCE).expanduser().resolve()
+if not (JUGOO_DIR / "shell/__main__.py").is_file():
+    raise SystemExit(f"aidycos: checkout de Jugoo inválido: {JUGOO_DIR}")
 
 PATCHES = Path.home() / ".local/share/aidycos/patches"
 ICONS_PATCH = PATCHES / "icons.py"

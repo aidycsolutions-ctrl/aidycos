@@ -381,12 +381,49 @@ install_jugoo() {
   local jugoo_source
   local staging_dir
   local source_dir="${AIDYCOS_JUGOO_SOURCE:-}"
-  # La integración de AidyCOS con Jugoo está publicada en main.
+  # La rama de integración sigue el fork de Carlos con los cambios de AidyCOS.
   local jugoo_ref="${AIDYCOS_JUGOO_REF:-main}"
   local data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
   local jugoo_stamp_file="${data_home}/aidycos/jugoo-deploy-stamp"
   local jugoo_stamp=""
   local skip_jugoo_fetch=0
+
+  # Continue using the explicitly selected per-user integration checkout.
+  # The nested sub-repository may be on a feature branch and is not the update
+  # source; without a selected checkout, install from aidycsolutions-ctrl/main.
+  if [[ -z "${source_dir}" && -r "${config_home}/aidycos/jugoo-source" ]]; then
+    local configured_source
+    IFS= read -r configured_source <"${config_home}/aidycos/jugoo-source" || true
+    if [[ -n "${configured_source}" \
+       && "$(readlink -f "${configured_source}" 2>/dev/null || true)" != "$(readlink -f "${jugoo_dir}" 2>/dev/null || true)" \
+       && -f "${configured_source}/shell/__main__.py" \
+       && -e "${configured_source}/.git" ]]; then
+      if git -C "${configured_source}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        local upstream_ref="refs/remotes/aidycos-update/${jugoo_ref}"
+        if git -C "${configured_source}" fetch --quiet \
+          https://github.com/aidycsolutions-ctrl/jugoo.git \
+          "refs/heads/${jugoo_ref}:${upstream_ref}"; then
+          if ! git -C "${configured_source}" merge-base --is-ancestor "${upstream_ref}" HEAD; then
+            if [[ -n "$(git -C "${configured_source}" status --porcelain)" ]]; then
+              echo "El checkout activo de Jugoo tiene cambios locales; no se mezclan automáticamente." >&2
+              echo "Guarda esos cambios y revisa scripts/sync-carlos-upstream.sh antes de actualizar." >&2
+              return 1
+            fi
+            if ! git -C "${configured_source}" merge-tree --write-tree --name-only \
+              --no-messages HEAD "${upstream_ref}" >/dev/null 2>&1; then
+              echo "La actualización de Jugoo tiene conflictos con la integración local." >&2
+              echo "Revisa scripts/sync-carlos-upstream.sh --log y fusiona main manualmente." >&2
+              return 1
+            fi
+            git -C "${configured_source}" merge --no-edit "${upstream_ref}"
+          fi
+        fi
+      fi
+      source_dir="${configured_source}"
+      jugoo_dir="${source_dir}"
+      skip_jugoo_fetch=1
+    fi
+  fi
 
   # Same upstream commit and same overlay: do not clone, deploy, or reinstall.
   if [[ -z "${source_dir}" ]]; then
@@ -432,9 +469,6 @@ install_jugoo() {
     cp -a "${source_dir}" "${jugoo_source}"
   else
     mkdir -p "${config_home}"
-    if [[ -r "${config_home}/aidycos/jugoo-source" ]]; then
-      echo "Se conserva ${config_home}/aidycos/jugoo-source, pero ya no selecciona el código de Jugoo en actualizaciones."
-    fi
     if ! git clone --depth 1 --branch "${jugoo_ref}" \
       https://github.com/aidycsolutions-ctrl/jugoo.git "${jugoo_source}"; then
       echo "No se pudo clonar la rama ${jugoo_ref}; se usa main." >&2
@@ -452,6 +486,10 @@ install_jugoo() {
   rm -rf "${staging_dir}"
   fi
 
+  jugoo_dir="$(cd "${jugoo_dir}" && pwd -P)"
+  mkdir -p "${config_home}/aidycos"
+  printf '%s\n' "${jugoo_dir}" >"${config_home}/aidycos/jugoo-source"
+
   # En cada actualización (aunque Jugoo no haya cambiado): dependencias de Jugoo
   # y de los binds de hyprConfig con el instalador de Jugoo prime, sin preguntas
   # y sin tocar ~/.config/hypr (eso lo hace apply-hypr-config.py).
@@ -462,7 +500,6 @@ install_jugoo() {
     fi
   fi
 
-  sudo install -D -m 0755 "${ROOT}/packaging/jugoo-launcher" /usr/local/bin/jugoo
   # Parche de iconos AidyC/AidyChat en Jugoo sin tocar /opt si el overlay ya lo trajo.
   install -d "${HOME}/.local/share/aidycos/patches"
   install -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/icons.py" \
@@ -488,7 +525,6 @@ install_jugoo() {
     install -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/runtime_relaunch.py" \
       "${HOME}/.local/share/aidycos/patches/runtime_relaunch.py"
   fi
-  install -D -m 0755 "${ROOT}/packaging/jugoo-launcher" "${HOME}/.local/bin/jugoo"
   install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/aidyc.desktop" "${HOME}/.local/share/applications/aidyc.desktop"
   # Logo AidyC en hicolor + lanzador que marca WM_CLASS/icono sin recompilar AidyC.
   sudo install -d -m 0755 /usr/local/libexec/aidycos /usr/share/pixmaps
@@ -550,30 +586,27 @@ install_jugoo() {
       printf '%s\n' "${jugoo_stamp}" >"${jugoo_stamp_file}"
     fi
   fi
-  # shell --install may create a user-local launcher and service. Keep the
-  # launcher as a compatibility shim, and override the unit's command so both
-  # entry points always execute the same system-managed checkout.
-  if [[ -e "${HOME}/.local/bin/jugoo" || -L "${HOME}/.local/bin/jugoo" ]]; then
-    if ! cmp -s "${ROOT}/packaging/jugoo-launcher" "${HOME}/.local/bin/jugoo"; then
-      backup="${HOME}/.local/bin/jugoo.aidycos-backup"
-      if [[ ! -e "${backup}" && ! -L "${backup}" ]]; then
-        cp -a "${HOME}/.local/bin/jugoo" "${backup}"
-      fi
-      install -m 0755 "${ROOT}/packaging/jugoo-launcher" "${HOME}/.local/bin/jugoo"
-    fi
-  else
-    install -m 0755 "${ROOT}/packaging/jugoo-launcher" "${HOME}/.local/bin/jugoo"
-  fi
-  # Never leave the user launcher owned by root.
-  if [[ -e "${HOME}/.local/bin/jugoo" && ! -O "${HOME}/.local/bin/jugoo" ]]; then
-    sudo chown "${USER}:${USER}" "${HOME}/.local/bin/jugoo" 2>/dev/null \
-      || sudo chown "$(id -u):$(id -g)" "${HOME}/.local/bin/jugoo"
-  fi
+  # Keep one user launcher for Hyprland, actions and the task watcher.
+  local user_launcher="${HOME}/.local/bin/jugoo"
+  install -m 0755 "${ROOT}/packaging/jugoo-launcher" "${user_launcher}"
   local service_dir="${config_home}/systemd/user/jugoo-task-watcher.service.d"
   local service_dropin="${service_dir}/aidycos.conf"
   local service_src="${ROOT}/packaging/systemd/jugoo-task-watcher.service.d/aidycos.conf"
+  local service_changed=0
   if [[ ! -f "${service_dropin}" ]] || ! cmp -s "${service_src}" "${service_dropin}"; then
     install -D -m 0644 "${service_src}" "${service_dropin}"
+    service_changed=1
+  fi
+  # Retire previous per-user source overrides after preserving them outside
+  # systemd's *.conf scan. The canonical drop-in and launcher now own routing.
+  for legacy in aidycos-user-jugoo.conf zz-aidycos-source.conf; do
+    if [[ -f "${service_dir}/${legacy}" ]]; then
+      mkdir -p "${service_dir}/aidycos-legacy"
+      mv -n "${service_dir}/${legacy}" "${service_dir}/aidycos-legacy/${legacy}"
+      service_changed=1
+    fi
+  done
+  if [[ "${service_changed}" == 1 ]]; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
     systemctl --user try-restart jugoo-task-watcher.service >/dev/null 2>&1 || true
   fi
@@ -582,8 +615,8 @@ install_jugoo() {
   # not ship setup-hyprbars on the branches we clone.
 }
 
-# The running bar keeps the Python modules it imported at login. Deploying a
-# new /opt/aidyc/jugoo (or new boot patches) changes nothing on screen until
+# The running bar keeps the Python modules it imported at login. Updating the
+# active Jugoo checkout (or new boot patches) changes nothing on screen until
 # the bar restarts, so updates looked "not applied" until Super+Shift+J or a
 # new session. Track it here and restart it hot after Hyprland reloads.
 JUGOO_CHANGED=0

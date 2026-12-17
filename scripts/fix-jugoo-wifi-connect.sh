@@ -14,4 +14,4 @@ fi
 python3 "${ROOT}/packaging/jugoo-overlay/install.py" "${TARGET}"
 echo "Overlay de red aplicado en ${TARGET}"
 echo "Reinicia Jugoo:"
-echo "  pkill -f 'python3 -m shell'; /usr/local/bin/jugoo &"
+echo "  pkill -f 'python3 -m shell'; \"\$HOME/.local/bin/jugoo\" &"

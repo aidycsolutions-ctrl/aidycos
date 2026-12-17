@@ -92,15 +92,15 @@ class JugooDeploymentTests(unittest.TestCase):
         installer = (ROOT / "scripts" / "install-debian-profile.sh").read_text(
             encoding="utf-8"
         )
-        self.assertIn("OPT_JUGOO=/opt/aidyc/jugoo", launcher)
+        self.assertIn("SOURCE_FILE=\"${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source\"", launcher)
+        self.assertIn('export AIDYCOS_JUGOO_SOURCE="${JUGOO_DIR}"', launcher)
         self.assertIn("python3 -m shell \"$@\"", launcher)
-        self.assertIn("ExecStart=/usr/local/bin/jugoo --task-watcher", service)
-        # hyprConfig starts ~/.local/bin/jugoo: apply-hypr-config.py points it
-        # at the system launcher.
+        self.assertIn("ExecStart=%h/.local/bin/jugoo --task-watcher", service)
+        # The user launcher is the single entry point for Hyprland and services.
         apply_hypr = (ROOT / "scripts" / "apply-hypr-config.py").read_text(encoding="utf-8")
-        self.assertIn('Path("/usr/local/bin/jugoo")', apply_hypr)
-        self.assertIn("shim.symlink_to(system_jugoo)", apply_hypr)
+        self.assertNotIn('Path("/usr/local/bin/jugoo")', apply_hypr)
         self.assertIn('jugoo_ref="${AIDYCOS_JUGOO_REF:-main}"', installer)
+        self.assertIn('"${config_home}/aidycos/jugoo-source"', installer)
         self.assertLess(
             installer.index('sudo chmod -R a+rX "${jugoo_dir}"'),
             installer.index('(cd "${jugoo_dir}" && python3 -m shell --install)'),

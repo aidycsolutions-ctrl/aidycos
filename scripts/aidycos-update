@@ -9,6 +9,12 @@ MARKER="${DATA_HOME}/aidycos/github-commit"
 JUGOO_REPO="aidycsolutions-ctrl/jugoo"
 JUGOO_REF="${AIDYCOS_JUGOO_REF:-main}"
 JUGOO_STAMP="${DATA_HOME}/aidycos/jugoo-deploy-stamp"
+JUGOO_SOURCE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
+JUGOO_SOURCE="${AIDYCOS_JUGOO_SOURCE:-}"
+if [[ -z "${JUGOO_SOURCE}" && -r "${JUGOO_SOURCE_FILE}" ]]; then
+  IFS= read -r JUGOO_SOURCE <"${JUGOO_SOURCE_FILE}" || true
+fi
+JUGOO_SOURCE="${JUGOO_SOURCE:-/opt/aidyc/jugoo}"
 LOCK="${DATA_HOME}/aidycos/update-check.lock"
 ACTION="${1:---check}"
 
@@ -242,10 +248,21 @@ jugoo_latest="$(
     | awk 'NR==1 {print $1}'
 )" || jugoo_latest=""
 jugoo_current=""
-[[ ! -r "${JUGOO_STAMP}" ]] || jugoo_current="$(awk 'NR==1 {print $1}' "${JUGOO_STAMP}")"
+if [[ -f "${JUGOO_SOURCE}/shell/__main__.py" ]] \
+  && git -C "${JUGOO_SOURCE}" rev-parse --verify HEAD >/dev/null 2>&1; then
+  jugoo_current="$(git -C "${JUGOO_SOURCE}" rev-parse HEAD)"
+elif [[ -r "${JUGOO_STAMP}" ]]; then
+  jugoo_current="$(awk 'NR==1 {print $1}' "${JUGOO_STAMP}")"
+fi
 jugoo_changed=0
-if [[ -n "${jugoo_latest}" && -n "${jugoo_current}" && "${jugoo_latest}" != "${jugoo_current}" ]]; then
-  jugoo_changed=1
+if [[ -n "${jugoo_latest}" && -n "${jugoo_current}" ]]; then
+  if [[ -f "${JUGOO_SOURCE}/shell/__main__.py" ]] \
+    && git -C "${JUGOO_SOURCE}" rev-parse --verify HEAD >/dev/null 2>&1 \
+    && git -C "${JUGOO_SOURCE}" merge-base --is-ancestor "${jugoo_latest}" HEAD 2>/dev/null; then
+    jugoo_changed=0
+  elif [[ "${jugoo_latest}" != "${jugoo_current}" ]]; then
+    jugoo_changed=1
+  fi
 fi
 aidycos_changed=0
 [[ "${latest}" == "${current}" ]] || aidycos_changed=1

@@ -298,15 +298,8 @@ def install_layer(polkit_agent: str) -> None:
         (HYPR_DIR / keymap.KEYMAP_NAME).write_text(keymap.render_keymap(layout, variant), encoding="utf-8")
     log(f"teclado {layout}{' ' + variant if variant else ''} (Intro del numérico = Enter)")
 
-    # hyprConfig starts Jugoo from ~/.local/bin/jugoo; AidyCOS ships it in /usr/local/bin.
-    shim = LOCAL_BIN / "jugoo"
-    system_jugoo = Path("/usr/local/bin/jugoo")
-    if system_jugoo.exists() and not DRY_RUN:
-        if shim.is_symlink() or not shim.exists():
-            if shim.is_symlink():
-                shim.unlink()
-            shim.parent.mkdir(parents=True, exist_ok=True)
-            shim.symlink_to(system_jugoo)
+    # install_jugoo owns ~/.local/bin/jugoo; do not replace it with a stale
+    # system copy when applying Hyprland configuration.
 
 
 def main(argv: list[str]) -> int:

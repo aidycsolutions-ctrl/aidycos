@@ -102,14 +102,19 @@ curl -fsSL https://raw.githubusercontent.com/aidycsolutions-ctrl/aidycos/main/in
 
 #### Usar el checkout de Jugoo en desarrollo
 
-Para probar un checkout local de Jugoo, indica su ruta al aplicar el perfil:
+El subrepositorio `jugoo/` es para desarrollo y puede estar en una rama de
+trabajo. Las instalaciones normales toman Jugoo del `main` del fork
+`aidycsolutions-ctrl/jugoo`, que sigue los cambios revisados de `CarlosJGO/jugoo`.
+AidyCOS guarda la ruta activa en `~/.config/aidycos/jugoo-source`; el lanzador,
+los atajos y el observador de tareas usan esa única ruta. Para seleccionar un
+checkout de integración concreto durante la instalación, indica su ruta así:
 
 ```sh
-AIDYCOS_JUGOO_SOURCE="$HOME/Documentos/Proyectos_AidyC/jugoo" \
+AIDYCOS_JUGOO_SOURCE="$HOME/Documentos/Proyectos_AidyC/AidyCOS/jugoo" \
   ./scripts/install-debian-profile.sh --no-reboot
 ```
 
-La ruta se usa solo durante esa ejecución: se copia a un staging, se aplica el overlay y se instala en `/opt/aidyc/jugoo` sin modificar el checkout de desarrollo ni `~/.config/jugoo`. En el modo normal, cada actualización clona la rama `feature/atajos-aidyc-escritorio` de `aidycsolutions-ctrl/jugoo` (con fondo, atajos e iconos; si la rama no existe, usa `main`), aplica el overlay de AidyCOS y la instala en `/opt/aidyc/jugoo`. Puedes forzar otra ref con `AIDYCOS_JUGOO_REF`. Si ya existe una instalación de Jugoo no gestionada en esa ruta, se conserva como `/opt/aidyc/jugoo.aidycos-preserved` en la primera migración. Una selección guardada por versiones anteriores en `~/.config/aidycos/jugoo-source` se conserva como dato, pero ya no desvía futuras actualizaciones de la fuente oficial.
+La ruta indicada se copia a `/opt/aidyc/jugoo`; sin esa variable, se clona `main` del fork. Puedes forzar otra rama con `AIDYCOS_JUGOO_REF`.
 
 En SDDM elige **Hyprland** como sesión; normalmente quedará recordada para los siguientes inicios. Si las fuentes de APT del equipo están incompletas, AidyCOS agrega archivos dedicados y no reemplaza archivos de terceros.
 

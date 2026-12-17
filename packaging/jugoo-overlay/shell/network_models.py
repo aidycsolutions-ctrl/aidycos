@@ -1,6 +1,6 @@
 """Snippets used to patch older Jugoo ``shell/models.py`` for Wi-Fi share/forget.
 
-Fresh AidyCOS installs clone ``feature/atajos-aidyc-escritorio``, which has
+Fresh AidyCOS installs clone ``main`` from the AidyCOS Jugoo fork, which has
 ``WifiAccessPointSnapshot`` without ``saved`` and no ``WifiCredentials``.
 ``install_network_wifi`` reads this file and inserts only these pieces —
 not a full models.py dump.

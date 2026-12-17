@@ -20,7 +20,15 @@
 set -euo pipefail
 
 PROYECTOS="${AIDYC_PROYECTOS:-${HOME}/Documentos/Proyectos_AidyC}"
-JUGOO_CHECKOUT="${JUGOO_CHECKOUT:-${PROYECTOS}/jugoo}"
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+JUGOO_CHECKOUT="${JUGOO_CHECKOUT:-}"
+if [[ -z "${JUGOO_CHECKOUT}" ]]; then
+  source_file="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
+  if [[ -r "${source_file}" ]]; then
+    IFS= read -r JUGOO_CHECKOUT <"${source_file}" || true
+  fi
+fi
+JUGOO_CHECKOUT="${JUGOO_CHECKOUT:-${SCRIPT_ROOT}/jugoo}"
 JUGOO_BRANCH="${JUGOO_BRANCH:-origin/main}"
 HYPR_CHECKOUT="${HYPR_CHECKOUT:-${PROYECTOS}/hyprConfig}"
 HYPR_BRANCH="${HYPR_BRANCH:-main}"
