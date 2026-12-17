@@ -325,7 +325,8 @@ class AidyCWindowTests(unittest.TestCase):
         self.assertEqual(self._center(window), [])
 
     def test_on_open_window_only_centers_aidyc(self) -> None:
-        aidyc = _window("0xaidyc", class_name="aidyc", title="AidyC")
+        # Already in its space (the move there is covered in test_ventanas_aidyc).
+        aidyc = _window("0xaidyc", class_name="aidyc", title="AidyC", workspace="special:aidyc", workspace_id=-98)
         with (
             mock.patch.object(ventanas, "sync_titlebars"),
             mock.patch.object(ventanas, "find_window", return_value=aidyc),

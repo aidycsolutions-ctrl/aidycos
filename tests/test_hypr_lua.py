@@ -60,6 +60,9 @@ class ToLuaTests(unittest.TestCase):
             'hl.dsp.workspace.toggle_special("minimizados")',
         )
 
+    def test_exec(self) -> None:
+        self.assertEqual(hypr_lua.to_lua("exec /usr/local/bin/aidyc"), 'hl.dsp.exec_cmd("/usr/local/bin/aidyc")')
+
     def test_unknown_command_is_an_error(self) -> None:
         with self.assertRaises(ValueError):
             hypr_lua.to_lua("killactive")
@@ -170,7 +173,7 @@ class ProfileLayerTests(unittest.TestCase):
         text = (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")
         # Only app keys may replace a hyprConfig bind.
         own = [line for line in text.splitlines() if line.strip().startswith("bind_own(")]
-        self.assertEqual(len(own), 3)
+        self.assertEqual(len(own), 4)
         self.assertIn("return M", text)
         installer = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
         self.assertIn("scripts/apply-hypr-config.py", installer)

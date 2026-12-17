@@ -259,6 +259,13 @@ function M.final()
     -- bienvenida (Tk «AidyC Login/Bienvenido») flotan centradas como emergentes.
     hl.window_rule({ name = "aidycos-aidyc-tk", match = { class = "^(Tk|tk|aidyc|com\\.aidyc\\.aidyc)$", title = "^AidyC (Login|Bienvenido|Welcome).*$" },
                      float = true, center = true })
+    -- Espacio de AidyC (special:aidyc): AidyC abre siempre ahí, aparte de los
+    -- escritorios normales. Super+Ctrl+A entra y sale (ventanas.py aidyc).
+    hl.window_rule({ name = "aidycos-aidyc-espacio", match = { class = "^(aidyc|com\\.aidyc\\.aidyc)$" },
+                     workspace = "special:aidyc" })
+    hl.window_rule({ name = "aidycos-aidyc-espacio-tk",
+                     match = { class = "^(Toplevel|Tk|tk)$", title = "^AidyC($|\\s+\\d|\\s+-\\s|\\s+(Login|Bienvenido|Welcome))" },
+                     workspace = "special:aidyc" })
     for _, title in ipairs({ "Control Center", "Phone Panel", "Phone Pairing", "AI Prompt" }) do
         hl.window_rule({
             name = "aidycos-" .. title:lower():gsub(" ", "-"),
@@ -276,6 +283,7 @@ function M.final()
     bind_own("SUPER + G", exec("aidyship ui"))
     bind_own("SUPER + K", exec("aidycalc ui"))
     bind_own("SUPER + SHIFT + U", exec("aidycos-update --check"))
+    bind_own("SUPER + CTRL + A", exec(JV .. " aidyc"))
 
     -- Resto de la capa AidyCOS, solo en teclas libres.
     bind_free("SUPER + Space", jugoo("launcher"))

@@ -19,6 +19,8 @@ or the ones the user snaps or arranges explicitly:
   left | right | top-left | top-right | bottom-left | bottom-right [ADDR]
   split2 | split4 | grid | cascade [ADDR]
                          arrange the workspace of ADDR (default: active one)
+  aidyc                  show / hide AidyC's own space (special:aidyc); opens
+                         AidyC there when it is not running
   daemon                 FIFO command server + snap on hyprbars drag end
 
 The ``ventanas`` shell wrapper writes commands to the daemon FIFO so key binds
@@ -33,6 +35,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shutil
 import signal
 import socket
 import stat
@@ -85,6 +88,12 @@ _AIDYC_BROWSER_CLASS = re.compile(
 )
 _AIDYC_EXE_NAMES = frozenset({"aidyc", "AidyC"})
 _AIDYC_EXE_PREFIXES = ("/opt/aidyc/AidyC", "/usr/lib/aidyc", "/usr/bin/aidyc")
+# AidyC's own space: a special workspace that slides over any desktop, so
+# AidyC stays apart from the normal desktops (Hyprland rule in aidycos.lua).
+AIDYC_SPECIAL = "aidyc"
+AIDYC_WS = "special:" + AIDYC_SPECIAL
+# /usr/local/bin/aidyc first: it downloads AidyC when it is not installed yet.
+AIDYC_LAUNCHERS = ("/usr/local/bin/aidyc", "/usr/bin/aidyc", "/opt/aidyc/AidyC/AidyC")
 # Cursor distance from a screen edge that snaps on release (Windows-style).
 SNAP_MARGIN = 36
 # Both edges count as a corner only this close to the actual corner.
@@ -1344,6 +1353,60 @@ def center_aidyc_window(window: dict[str, Any]) -> None:
     dispatch(f"movewindowpixel exact {new_x} {new_y},address:{window['address']}")
 
 
+def _aidyc_launcher() -> str | None:
+    for candidate in AIDYC_LAUNCHERS:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which("aidyc")
+
+
+def _launch_aidyc_command() -> str | None:
+    """Hyprland launches AidyC (no child of the daemon; window rules apply)."""
+    launcher = _aidyc_launcher()
+    if launcher is None:
+        notify("AidyC no está instalada")
+        return None
+    return f"exec {launcher}"
+
+
+def _aidyc_space_shown() -> bool:
+    """True when AidyC's space is open on the focused monitor."""
+    for monitor in query("monitors"):
+        if monitor.get("focused"):
+            return (monitor.get("specialWorkspace") or {}).get("name") == AIDYC_WS
+    return False
+
+
+def cmd_aidyc() -> None:
+    """Enter / leave AidyC's space; open AidyC in it when it is not running.
+
+    Entering also gathers AidyC windows that ended up elsewhere (minimized,
+    or opened before the rule existed) so the space always holds all of AidyC.
+    """
+    if _aidyc_space_shown():
+        dispatch(f"togglespecialworkspace {AIDYC_SPECIAL}")
+        return
+    windows = [c for c in query("clients") if is_managed(c) and is_aidyc_window(c)]
+    commands = [
+        f"movetoworkspacesilent {AIDYC_WS},address:{c['address']}"
+        for c in windows
+        if (c.get("workspace") or {}).get("name") != AIDYC_WS
+    ]
+    state = load_state()
+    moved = {normalize_address(str(c["address"])) for c in windows}
+    kept = [e for e in state["minimized"] if normalize_address(str(e.get("address") or "")) not in moved]
+    if len(kept) != len(state["minimized"]):
+        state["minimized"] = kept
+        save_state(state)
+    commands.append(f"togglespecialworkspace {AIDYC_SPECIAL}")
+    if windows:
+        recent = min(windows, key=_focus_history_id)
+        commands.append(f"focuswindow address:{recent['address']}")
+    elif launch := _launch_aidyc_command():
+        commands.append(launch)
+    dispatch(*commands)
+
+
 def clamp_title_visible(window: dict[str, Any]) -> None:
     """Slide a window down until its title bar clears the shell bar."""
     if not window.get("floating") or is_true_fullscreen(window):
@@ -1485,8 +1548,12 @@ def on_open_window(address: str) -> None:
     if window is None or not is_managed(window) or is_minimized(window):
         _safe(sync_titlebars)
         return
-    # AidyC: centered at its own size; it manages the rest itself.
+    # AidyC: into its own space, centered at its own size; it manages the rest.
     if is_aidyc_window(window):
+        if (window.get("workspace") or {}).get("name") != AIDYC_WS:
+            # The Hyprland rule misses Tk windows that open as children of a
+            # hidden root (AidyC's splash / welcome): bring them in and show it.
+            _safe(dispatch, f"movetoworkspace {AIDYC_WS},address:{window['address']}")
         _safe(center_aidyc_window, window)
         _safe(sync_titlebars)
         return
@@ -1609,6 +1676,8 @@ def run_command(argv: list[str]) -> None:
         cmd_grid(address)
     elif name == "cascade":
         cmd_cascade(address)
+    elif name == "aidyc":
+        cmd_aidyc()
     else:
         notify(f"comando desconocido '{name}'")
 

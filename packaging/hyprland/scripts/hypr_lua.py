@@ -70,6 +70,8 @@ def to_lua(command: str) -> str:
         return f"hl.dsp.window.move({{ workspace = {_workspace(workspace)}, follow = {follow}{target} }})"
     if name == "workspace":
         return f"hl.dsp.focus({{ workspace = {_workspace(args)} }})"
+    if name == "exec":
+        return f"hl.dsp.exec_cmd({_quote(args)})"
     if name == "togglespecialworkspace":
         return f"hl.dsp.workspace.toggle_special({_quote(args or 'special')})"
     raise ValueError(f"sin traducción a Lua: {command}")
