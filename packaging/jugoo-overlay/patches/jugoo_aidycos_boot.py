@@ -389,10 +389,135 @@ def _append_user_icon_theme_paths() -> None:
     append_user_icon_search_paths(Gtk.IconTheme.get_default())
 
 
+AIDYCOS_DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "aidycos"
+_MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def _read_json(path: Path) -> dict:
+    import json
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _first_word(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").split()[0]
+    except (OSError, IndexError):
+        return ""
+
+
+def _short_date(value: str) -> str:
+    """ISO date from git/GitHub -> «17 dic» (local time)."""
+    from datetime import datetime
+
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+    except (TypeError, ValueError):
+        return ""
+    return f"{moment.day} {_MONTHS[moment.month - 1]}"
+
+
+def _jugoo_revision() -> str:
+    """Commit of the Jugoo that is running: the user's checkout, or the deploy stamp."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(JUGOO_DIR), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    if result is not None and result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    # /opt is root's: git refuses it ("dubious ownership"); the profile stamps it.
+    return _first_word(AIDYCOS_DATA / "jugoo-deploy-stamp")
+
+
+def aidycos_version_rows() -> list[dict[str, str]]:
+    """Rows for the Configuración machine card: installed AidyCOS, whether
+    GitHub has something newer (last aidycos-update check) and Jugoo."""
+    version = _read_json(AIDYCOS_DATA / "version.json")
+    installed = str(version.get("commit") or "") or _first_word(AIDYCOS_DATA / "github-commit")
+    state = _read_json(AIDYCOS_DATA / "update-state.json")
+    latest = str(state.get("latest") or "")
+
+    rows: list[dict[str, str]] = []
+    if installed:
+        label = installed[:7]
+        day = _short_date(str(version.get("date") or ""))
+        if not day and installed == latest:
+            day = _short_date(str(state.get("date") or ""))
+        if day:
+            label += f" · {day}"
+        if version.get("dirty"):
+            label += " (local)"
+        rows.append({"key": "AidyCOS", "value": label})
+    else:
+        rows.append({"key": "AidyCOS", "value": "Sin registrar"})
+
+    if not latest:
+        status = "Sin comprobar"
+    elif installed and installed == latest:
+        status = "Actualizado"
+    else:
+        status = f"Nueva: {latest[:7]}"
+    rows.append({"key": "Estado", "value": status})
+
+    jugoo = _jugoo_revision()
+    if jugoo:
+        label = jugoo[:7]
+        pending = _first_word(AIDYCOS_DATA / "jugoo-pendiente")
+        jugoo_latest = str(state.get("jugoo_latest") or "")
+        if pending:
+            label += " · pendiente"
+        elif jugoo_latest and jugoo_latest != jugoo:
+            label += f" · nueva {jugoo_latest[:7]}"
+        rows.append({"key": "Jugoo", "value": label})
+    return rows
+
+
+def _apply_version_in_settings() -> None:
+    """Show the AidyCOS version in Configuración, under CPU/GPU/RAM.
+
+    The Qt host imports ``serialize_user_profile`` by name, so the wrapper must
+    be in place before ``shell.qt.host.controller`` is imported.
+    """
+    if not _uses_qt_shell():
+        return
+    import shell.qt.bridge.serialize as serialize
+
+    original = serialize.serialize_user_profile
+    if getattr(original, "_aidycos_version", False):
+        return
+
+    def serialize_user_profile(*args, **kwargs):
+        profile = original(*args, **kwargs)
+        try:
+            hardware = list(profile.get("hardware") or [])
+            hardware.extend(aidycos_version_rows())
+            profile["hardware"] = hardware
+        except Exception as error:  # noqa: BLE001
+            print(f"aidycos: version row skipped: {error}", flush=True)
+        return profile
+
+    serialize_user_profile._aidycos_version = True  # type: ignore[attr-defined]
+    serialize.serialize_user_profile = serialize_user_profile
+
+
 try:
     _append_user_icon_theme_paths()
 except Exception as error:  # noqa: BLE001
     print(f"aidycos: user icon paths skipped: {error}", flush=True)
+
+try:
+    _apply_version_in_settings()
+except Exception as error:  # noqa: BLE001
+    print(f"aidycos: settings version skipped: {error}", flush=True)
 
 
 try:

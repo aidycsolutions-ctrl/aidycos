@@ -385,6 +385,10 @@ install_jugoo() {
   local jugoo_ref="${AIDYCOS_JUGOO_REF:-main}"
   local data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
   local jugoo_stamp_file="${data_home}/aidycos/jugoo-deploy-stamp"
+  # "<sha de GitHub> <motivo> <checkout>" when GitHub's Jugoo could not be merged
+  # into the user's own checkout. aidycos-update and Configuración read it.
+  local jugoo_pending_file="${data_home}/aidycos/jugoo-pendiente"
+  rm -f "${jugoo_pending_file}"
   local jugoo_stamp=""
   local skip_jugoo_fetch=0
 
@@ -400,22 +404,36 @@ install_jugoo() {
        && -e "${configured_source}/.git" ]]; then
       if git -C "${configured_source}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         local upstream_ref="refs/remotes/aidycos-update/${jugoo_ref}"
+        # A checkout that cannot take GitHub's Jugoo on its own (local edits or
+        # merge conflicts) is left exactly as it is and the rest of the profile
+        # still applies. Returning 1 here used to abort the whole update under
+        # set -e: the marker was never written, so Super+Shift+U offered the same
+        # update again and again and the profile stayed half applied.
         if git -C "${configured_source}" fetch --quiet \
           https://github.com/aidycsolutions-ctrl/jugoo.git \
           "refs/heads/${jugoo_ref}:${upstream_ref}"; then
           if ! git -C "${configured_source}" merge-base --is-ancestor "${upstream_ref}" HEAD; then
+            local upstream_sha pending_reason=""
+            upstream_sha="$(git -C "${configured_source}" rev-parse "${upstream_ref}")"
             if [[ -n "$(git -C "${configured_source}" status --porcelain)" ]]; then
-              echo "El checkout activo de Jugoo tiene cambios locales; no se mezclan automáticamente." >&2
-              echo "Guarda esos cambios y revisa scripts/sync-carlos-upstream.sh antes de actualizar." >&2
-              return 1
-            fi
-            if ! git -C "${configured_source}" merge-tree --write-tree --name-only \
+              pending_reason="cambios-locales"
+              echo "Aviso: el checkout activo de Jugoo (${configured_source}) tiene cambios sin guardar;" >&2
+              echo "no se mezcla Jugoo de GitHub (${upstream_sha:0:8}). El resto del perfil sigue." >&2
+            elif ! git -C "${configured_source}" merge-tree --write-tree --name-only \
               --no-messages HEAD "${upstream_ref}" >/dev/null 2>&1; then
-              echo "La actualización de Jugoo tiene conflictos con la integración local." >&2
-              echo "Revisa scripts/sync-carlos-upstream.sh --log y fusiona main manualmente." >&2
-              return 1
+              pending_reason="conflictos"
+              echo "Aviso: Jugoo de GitHub (${upstream_sha:0:8}) choca con la integración local en ${configured_source}." >&2
+              echo "No se toca el checkout; fusiónalo a mano (scripts/sync-carlos-upstream.sh --log). El resto del perfil sigue." >&2
+            elif ! git -C "${configured_source}" merge --no-edit "${upstream_ref}"; then
+              git -C "${configured_source}" merge --abort >/dev/null 2>&1 || true
+              pending_reason="conflictos"
+              echo "Aviso: no se pudo fusionar Jugoo de GitHub (${upstream_sha:0:8}); el checkout quedó como estaba." >&2
             fi
-            git -C "${configured_source}" merge --no-edit "${upstream_ref}"
+            if [[ -n "${pending_reason}" ]]; then
+              mkdir -p "$(dirname "${jugoo_pending_file}")"
+              printf '%s %s %s\n' "${upstream_sha}" "${pending_reason}" "${configured_source}" \
+                >"${jugoo_pending_file}"
+            fi
           fi
         fi
       fi
@@ -1541,6 +1559,44 @@ systemctl --user enable --now aidycos-update-check.timer >/dev/null 2>&1 || true
 
 sudo install -d -m 0755 /var/lib/aidycos
 printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | sudo tee /var/lib/aidycos/profile-installed >/dev/null
+
+# Installed revision, shown in Configuración next to CPU/RAM and compared there
+# with the last GitHub check (update-state.json). aidycos-update passes the
+# GitHub commit; a run from a git checkout reads it from that checkout.
+record_installed_version() {
+  local data_dir="${XDG_DATA_HOME:-${HOME}/.local/share}/aidycos"
+  local commit="${AIDYCOS_UPDATE_COMMIT:-}" date="${AIDYCOS_UPDATE_DATE:-}"
+  local subject="${AIDYCOS_UPDATE_SUBJECT:-}" source="github" dirty=0
+  if [[ -z "${commit}" ]] && git -C "${ROOT}" rev-parse --verify HEAD >/dev/null 2>&1; then
+    commit="$(git -C "${ROOT}" rev-parse HEAD)"
+    date="$(git -C "${ROOT}" log -1 --format=%cI HEAD)"
+    subject="$(git -C "${ROOT}" log -1 --format=%s HEAD)"
+    source="checkout"
+    [[ -z "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]] || dirty=1
+  fi
+  if [[ -z "${commit}" && "$(basename "${ROOT}")" =~ ^aidycos-([0-9a-f]{40})$ ]]; then
+    commit="${BASH_REMATCH[1]}"
+  fi
+  mkdir -p "${data_dir}"
+  python3 - "${data_dir}/version.json" "${commit}" "${date}" "${subject}" "${source}" "${dirty}" <<'PY'
+import json, os, sys, time
+path, commit, date, subject, source, dirty = sys.argv[1:]
+data = {
+    "commit": commit,
+    "date": date,
+    "subject": subject,
+    "source": source,
+    "dirty": dirty == "1",
+    "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, ensure_ascii=False, indent=2)
+    handle.write("\n")
+os.replace(tmp, path)
+PY
+}
+record_installed_version || echo "Aviso: no se pudo registrar la versión instalada de AidyCOS." >&2
 
 if [[ "${PROFILE_REFRESH}" == 1 ]]; then
   echo "AidyCOS actualizado."
