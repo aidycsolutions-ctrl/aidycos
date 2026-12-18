@@ -660,6 +660,10 @@ fi
 # Separate AidyC updater: the dock icon opens an installed copy, so updates
 # need an explicit launcher that checks GitHub and compares Debian versions.
 sudo install -m 0755 "${ROOT}/scripts/aidyc-update" /usr/local/bin/aidyc-update
+# The Jugoo fork in /opt/aidyc/jugoo no longer carries the helper; ship our own.
+sudo install -D -m 0644 \
+  "${ROOT}/packaging/jugoo-overlay/shell/servicios/aplicaciones/aidyc_install.py" \
+  /usr/local/libexec/aidycos/aidyc_install.py
 sudo install -m 0755 "${ROOT}/scripts/aidycos-onlyoffice" /usr/local/bin/aidycos-onlyoffice
 sudo install -m 0755 "${ROOT}/scripts/aidycos-cajon" /usr/local/bin/aidycos-cajon
 install -D -m 0755 "${ROOT}/scripts/aidycos-cajon" "${HOME}/.local/bin/aidycos-cajon"

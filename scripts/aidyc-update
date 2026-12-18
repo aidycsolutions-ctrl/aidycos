@@ -1,9 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-HELPER="/opt/aidyc/jugoo/shell/servicios/aplicaciones/aidyc_install.py"
-if [[ ! -r "${HELPER}" ]]; then
-  echo "No se encontró el actualizador de AidyC en ${HELPER}. Vuelve a aplicar el perfil AidyCOS." >&2
-  exit 1
+# AidyCOS installs its own copy of the helper. Jugoo's tree (/opt/aidyc/jugoo or
+# the checkout in ~/.config/aidycos/jugoo-source) is only a fallback: the fork
+# deployed to /opt does not ship aidyc_install.py, so relying on it left
+# "Actualizar AidyC" failing with "No se encontró el actualizador".
+RELATIVE="shell/servicios/aplicaciones/aidyc_install.py"
+candidates=(/usr/local/libexec/aidycos/aidyc_install.py)
+jugoo_source_file="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
+if [[ -r "${jugoo_source_file}" ]]; then
+  IFS= read -r jugoo_source <"${jugoo_source_file}" || true
+  [[ -n "${jugoo_source:-}" ]] && candidates+=("${jugoo_source}/${RELATIVE}")
 fi
-exec python3 "${HELPER}" --update
+candidates+=("/opt/aidyc/jugoo/${RELATIVE}")
+
+for helper in "${candidates[@]}"; do
+  if [[ -r "${helper}" ]] && grep -q "def update_aidyc(" "${helper}"; then
+    exec python3 "${helper}" --update
+  fi
+done
+
+message="No se encontró el actualizador de AidyC. Vuelve a aplicar el perfil AidyCOS."
+echo "${message}" >&2
+if command -v notify-send >/dev/null 2>&1; then
+  notify-send -a AidyC -i system-software-update "Actualizar AidyC" "${message}" || true
+fi
+exit 1
