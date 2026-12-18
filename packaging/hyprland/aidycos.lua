@@ -259,6 +259,10 @@ function M.final()
     -- bienvenida (Tk «AidyC Login/Bienvenido») flotan centradas como emergentes.
     hl.window_rule({ name = "aidycos-aidyc-tk", match = { class = "^(Tk|tk|aidyc|com\\.aidyc\\.aidyc)$", title = "^AidyC (Login|Bienvenido|Welcome).*$" },
                      float = true, center = true })
+    -- Diálogo «Buscar Cliente» de AidyC (Tk lo llama «Toplevel»).
+    hl.window_rule({ name = "aidycos-aidyc-buscar-cliente",
+                     match = { class = "^(Toplevel|Tk|tk|aidyc|com\\.aidyc\\.aidyc)$", title = "^Buscar Cliente$" },
+                     float = true, center = true })
     -- Espacio de AidyC (special:aidyc): AidyC abre siempre ahí, aparte de los
     -- escritorios normales. Super+Ctrl+A entra y sale (ventanas.py aidyc).
     hl.window_rule({ name = "aidycos-aidyc-espacio", match = { class = "^(aidyc|com\\.aidyc\\.aidyc)$" },
