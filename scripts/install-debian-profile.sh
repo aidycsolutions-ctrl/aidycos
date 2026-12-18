@@ -177,6 +177,7 @@ aidycos_ensure_admin() {
 aidycos_ensure_admin "$@"
 
 APT_SOURCES_DIR=/etc/apt/sources.list.d
+APT_SOURCES_LIST=/etc/apt/sources.list
 STANDARD_SOURCE="${APT_SOURCES_DIR}/aidycos-debian.sources"
 BACKPORT_SOURCE="${APT_SOURCES_DIR}/aidycos-backports.sources"
 
@@ -256,12 +257,97 @@ refresh_icon_cache() {
   fi
 }
 
+# One line per (archive, suite) of the enabled "deb" entries in the given files:
+# "host/path suite component…". http/https and a trailing slash do not matter,
+# so deb.debian.org over http and https count as the same archive. Plain awk:
+# this runs before python3 is guaranteed on a minimal Debian.
+apt_source_entries() {
+  awk '
+    function norm(u) { u = tolower(u); sub(/^[a-z+]+:\/\//, "", u); sub(/\/+$/, "", u); return u }
+    function flush(   i, j, nu, ns, us, ss) {
+      if (types ~ /(^| )deb( |$)/ && enabled != "no" && uris != "" && suites != "") {
+        nu = split(uris, us, " "); ns = split(suites, ss, " ")
+        for (i = 1; i <= nu; i++) for (j = 1; j <= ns; j++) print norm(us[i]), ss[j], comps
+      }
+      types = uris = suites = comps = enabled = ""
+    }
+    FNR == 1 { flush(); deb822 = (FILENAME ~ /\.sources$/) }
+    /^[[:space:]]*#/ { next }
+    deb822 {
+      if ($0 ~ /^[[:space:]]*$/) { flush(); next }
+      if ($0 ~ /^[[:space:]]/) next
+      key = tolower($0); sub(/:.*/, "", key)
+      val = $0; sub(/^[^:]*:[[:space:]]*/, "", val); sub(/[[:space:]]+$/, "", val)
+      if (key == "types") types = val
+      else if (key == "uris") uris = val
+      else if (key == "suites") suites = val
+      else if (key == "components") comps = val
+      else if (key == "enabled") enabled = tolower(val)
+      next
+    }
+    $1 == "deb" {
+      i = 2
+      if ($2 ~ /^\[/) { while (i <= NF && $i !~ /\]$/) i++; i++ }
+      c = ""; for (k = i + 2; k <= NF; k++) c = c (c == "" ? "" : " ") $k
+      print norm($i), $(i + 1), c
+    }
+    END { flush() }
+  ' "$@"
+}
+
+# True when every archive/suite/component of FILE is already provided by
+# another APT source, i.e. FILE only makes apt download the same indexes twice
+# ("configurado varias veces" warnings and a slower apt-get update).
+apt_source_redundant() {
+  local file="$1" f
+  local -a others=()
+  for f in "${APT_SOURCES_LIST}" "${APT_SOURCES_DIR}"/*.list "${APT_SOURCES_DIR}"/*.sources; do
+    [[ -f "${f}" && "${f}" != "${file}" ]] && others+=("${f}")
+  done
+  ((${#others[@]})) || return 1
+  awk '
+    FILENAME == ARGV[1] { k = $1 " " $2; seen[k] = 1; for (i = 3; i <= NF; i++) have[k " " $i] = 1; next }
+    {
+      n++; k = $1 " " $2
+      if (!(k in seen)) { missing = 1; exit }
+      for (i = 3; i <= NF; i++) if (!((k " " $i) in have)) { missing = 1; exit }
+    }
+    END { exit (missing || n == 0) }
+  ' <(apt_source_entries "${others[@]}") <(apt_source_entries "${file}")
+}
+
+# Earlier profiles added aidycos-*.sources even when the system already had
+# the same Debian archives (for example debian.sources over https). Drop ours
+# when it duplicates another source; the other one stays untouched.
+prune_redundant_aidycos_sources() {
+  local path
+  for path in "${STANDARD_SOURCE}" "${BACKPORT_SOURCE}"; do
+    [[ -f "${path}" ]] || continue
+    apt_source_redundant "${path}" || continue
+    sudo rm -f "${path}"
+    if [[ -f /var/lib/aidycos/created-apt-sources ]]; then
+      sudo sed -i "\\#^${path}\$#d" /var/lib/aidycos/created-apt-sources
+    fi
+    echo "Fuente APT duplicada quitada: ${path} (ya la da otra fuente del sistema)."
+  done
+}
+
 ensure_source() {
-  local path="$1" content="$2"
+  local path="$1" content="$2" candidate
   if [[ -e "${path}" ]]; then
     echo "El archivo ${path} ya existe, pero los paquetes requeridos siguen sin candidato APT. No se modificó; revisa ese archivo." >&2
     exit 1
   fi
+  # The archive may already be configured and only its index be stale: then
+  # the apt-get update that follows is enough, and a copy would duplicate it.
+  candidate="$(mktemp --suffix=.sources)"
+  printf '%s\n' "${content}" >"${candidate}"
+  if apt_source_redundant "${candidate}"; then
+    rm -f "${candidate}"
+    echo "Las fuentes de Debian ya están configuradas; solo se actualiza el índice de APT."
+    return 0
+  fi
+  rm -f "${candidate}"
   printf '%s\n' "${content}" | sudo tee "${path}" >/dev/null
   sudo install -d -m 0755 /var/lib/aidycos
   printf '%s\n' "${path}" | sudo tee -a /var/lib/aidycos/created-apt-sources >/dev/null
@@ -275,6 +361,8 @@ if [[ -f /var/lib/aidycos/profile-installed ]]; then
   PROFILE_REFRESH=1
   echo "Actualizando AidyCOS: se omite lo que ya coincide."
 fi
+
+prune_redundant_aidycos_sources
 
 sources_changed=0
 indexes_ready=0
