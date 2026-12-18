@@ -508,13 +508,57 @@ install_jugoo() {
   mkdir -p "${config_home}/aidycos"
   printf '%s\n' "${jugoo_dir}" >"${config_home}/aidycos/jugoo-source"
 
-  # En cada actualización (aunque Jugoo no haya cambiado): dependencias de Jugoo
-  # y de los binds de hyprConfig con el instalador de Jugoo prime, sin preguntas
-  # y sin tocar ~/.config/hypr (eso lo hace apply-hypr-config.py).
+  # Dependencias de Jugoo y de los binds de hyprConfig con el instalador de
+  # Jugoo, sin preguntas y sin tocar ~/.config/hypr (eso lo hace
+  # apply-hypr-config.py). instalar.sh siempre corre apt-get update y reinstala
+  # toda la lista: en una actualización eso eran minutos de PC lento sin
+  # instalar nada. Solo se ejecuta en la primera instalación, si instalar.sh
+  # cambió o si su --dry-run pide un paquete que falta.
   if [[ -f "${jugoo_dir}/instalar.sh" ]]; then
-    echo "Dependencias de Jugoo y Hyprland (instalar.sh)…"
-    if ! bash "${jugoo_dir}/instalar.sh" --si --opcionales --sin-hypr </dev/null; then
-      echo "Aviso: instalar.sh de Jugoo no pudo instalar todas las dependencias." >&2
+    local deps_stamp_file="${data_home}/aidycos/jugoo-deps-stamp"
+    local deps_stamp deps_reason=""
+    deps_stamp="$(sha256sum "${jugoo_dir}/instalar.sh" | awk '{print $1}')"
+    if [[ "${PROFILE_REFRESH}" != 1 ]]; then
+      deps_reason="primera instalación"
+    else
+      local -a jugoo_pkgs=()
+      local jugoo_line jugoo_word jugoo_missing=""
+      # "$ sudo apt-get install -y pkg…" lines of the dry run (colors stripped).
+      while IFS= read -r jugoo_line; do
+        for jugoo_word in ${jugoo_line#*apt-get install}; do
+          [[ "${jugoo_word}" == -* ]] || jugoo_pkgs+=("${jugoo_word}")
+        done
+      done < <(
+        bash "${jugoo_dir}/instalar.sh" --si --opcionales --sin-hypr --dry-run </dev/null 2>/dev/null \
+          | sed 's/\x1b\[[0-9;]*m//g' | grep -E '^\$ .*apt-get install ' || true
+      )
+      if ((${#jugoo_pkgs[@]} == 0)); then
+        deps_reason="no se pudo leer su lista de paquetes"
+      else
+        for jugoo_word in "${jugoo_pkgs[@]}"; do
+          pkg_installed "${jugoo_word}" || jugoo_missing+=" ${jugoo_word}"
+        done
+        [[ -z "${jugoo_missing}" ]] || deps_reason="faltan:${jugoo_missing}"
+      fi
+      # A changed instalar.sh may enable new services. With no stamp yet (an
+      # install from before this check) and nothing missing, just record it.
+      if [[ -z "${deps_reason}" && -f "${deps_stamp_file}" \
+         && "$(cat "${deps_stamp_file}")" != "${deps_stamp}" ]]; then
+        deps_reason="instalar.sh cambió"
+      fi
+    fi
+    if [[ -n "${deps_reason}" ]]; then
+      echo "Dependencias de Jugoo y Hyprland (instalar.sh; ${deps_reason})…"
+      if bash "${jugoo_dir}/instalar.sh" --si --opcionales --sin-hypr </dev/null; then
+        mkdir -p "$(dirname "${deps_stamp_file}")"
+        printf '%s\n' "${deps_stamp}" >"${deps_stamp_file}"
+      else
+        echo "Aviso: instalar.sh de Jugoo no pudo instalar todas las dependencias." >&2
+      fi
+    else
+      echo "Dependencias de Jugoo y Hyprland ya instaladas; se omite instalar.sh."
+      mkdir -p "$(dirname "${deps_stamp_file}")"
+      printf '%s\n' "${deps_stamp}" >"${deps_stamp_file}"
     fi
   fi
 
