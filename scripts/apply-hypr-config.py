@@ -65,6 +65,9 @@ OPTIONAL_MODULES = {
     "config/local_variables.lua": "-- Variables de este equipo (navegador, modo del monitor…). Fuera de git.\n",
     "config/local.lua": "-- Ajustes propios de este equipo (teclado, dispositivos…). Fuera de git.\n",
     "config/jugoo_atajos.lua": "-- Atajos personalizados: lo reescribe Jugoo (Configuración → Atajos).\n",
+    "config/jugoo_monitores.lua": "-- Resolución por monitor: lo reescribe Jugoo (Configuración → Pantalla y bloqueo).\n",
+    # hyprland.lua llama a su apply(); Jugoo lo reescribe al arrancar.
+    "config/jugoo_theme_generated.lua": "-- Tema: lo reescribe Jugoo al arrancar.\nreturn { apply = function() end }\n",
 }
 
 # Tracked files Jugoo rewrites for this machine (lock command, timeouts): their

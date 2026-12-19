@@ -54,7 +54,9 @@ avance 0.45 "Herramienta aidycos"
 # python3-setuptools ya está en el perfil: así pip no descarga nada.
 if ! python3 -m pip wheel --quiet --disable-pip-version-check --no-deps --no-build-isolation \
   -w "${CACHE}/wheel" "${ROOT}"; then
-  python3 -m pip wheel --quiet --disable-pip-version-check --no-deps -w "${CACHE}/wheel" "${ROOT}"
+  # Sin wheel, install-local.sh lo construye al aplicar.
+  python3 -m pip wheel --quiet --disable-pip-version-check --no-deps -w "${CACHE}/wheel" "${ROOT}" \
+    || echo "Aviso: no se pudo preparar la herramienta aidycos; se hará al aplicar." >&2
 fi
 
 avance 0.55 "Voz"
@@ -64,8 +66,14 @@ if ! sh "${ROOT}/scripts/aidycos-voice-setup"; then
 fi
 
 avance 0.7 "Paquetes"
+# Una actualización cortada (equipo apagado a medias) deja APT bloqueado.
+if [[ -n "$(dpkg --audit 2>/dev/null)" ]]; then
+  echo "Se termina una instalación de paquetes que quedó a medias."
+  sudo env DEBIAN_FRONTEND=noninteractive dpkg --force-confold --configure -a || true
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get -y -f install || true
+fi
 lista="${CACHE}/tmp/paquetes"
-printf '%s\n' "${AIDYCOS_APT_PERFIL[@]}" >"${lista}"
+printf '%s\n' "${AIDYCOS_APT_PERFIL[@]}" "${AIDYCOS_APT_BARRA[@]}" >"${lista}"
 python3 - "${ROOT}/aidycos/modules" >>"${lista}" <<'PY'
 import pathlib, sys, tomllib
 root = pathlib.Path(sys.argv[1])
@@ -110,19 +118,39 @@ disponibles() {
   done
 }
 
+# Baja los paquetes juntos; si chocan entre sí, uno por uno (con backports el
+# que lo necesite). Un choque solo avisa; un fallo de red sí cancela.
+bajar() {
+  local -a opciones=("${apt_opts[@]}" -y --no-install-recommends)
+  local pkg
+  if [[ "$1" == backports ]]; then
+    opciones+=(-t trixie-backports)
+  fi
+  shift
+  (($#)) || return 0
+  if apt-get install -s "${opciones[@]}" "$@" >/dev/null 2>&1; then
+    sudo apt-get install --download-only "${opciones[@]}" "$@"
+    return
+  fi
+  for pkg in "$@"; do
+    if apt-get install -s "${opciones[@]}" "${pkg}" >/dev/null 2>&1; then
+      sudo apt-get install --download-only "${opciones[@]}" "${pkg}" || return 1
+    elif apt-get install -s "${opciones[@]}" -t trixie-backports "${pkg}" >/dev/null 2>&1; then
+      sudo apt-get install --download-only "${opciones[@]}" -t trixie-backports "${pkg}" || return 1
+    else
+      echo "Aviso: ${pkg} choca con lo instalado; se deja para después." >&2
+    fi
+  done
+}
+
 if ((${#faltan[@]} + ${#faltan_backports[@]})); then
   echo "Faltan paquetes: ${faltan[*]} ${faltan_backports[*]}"
   apt_opts=(-o DPkg::Lock::Timeout=300)
   sudo apt-get "${apt_opts[@]}" update
   disponibles "${faltan[@]}"
-  if ((${#DISPONIBLES[@]})); then
-    sudo apt-get "${apt_opts[@]}" install -y --download-only --no-install-recommends "${DISPONIBLES[@]}"
-  fi
+  bajar normal "${DISPONIBLES[@]}"
   disponibles "${faltan_backports[@]}"
-  if ((${#DISPONIBLES[@]})); then
-    sudo apt-get "${apt_opts[@]}" install -y --download-only --no-install-recommends \
-      -t trixie-backports "${DISPONIBLES[@]}"
-  fi
+  bajar backports "${DISPONIBLES[@]}"
 fi
 
 printf '%s\n' "${ROOT}" >"${CACHE}/listo"

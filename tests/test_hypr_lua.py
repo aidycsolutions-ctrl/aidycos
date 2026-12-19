@@ -139,8 +139,10 @@ class CompatTests(unittest.TestCase):
                 self.assertIn(str(root / "home" / ".local" / "bin" / "jugoo"), idle)
                 self.assertNotIn("carlosjgo", idle)
                 self.assertIn("hl.get_loaded_plugins and", (hypr / "config" / "hyprfocus.lua").read_text())
-                for name in apply_hypr_config.OPTIONAL_MODULES:
-                    self.assertTrue((hypr / name).is_file(), name)
+                # Hyprland shows an error for each missing one, even under pcall.
+                for name in ("local", "local_variables", "jugoo_atajos", "jugoo_monitores", "jugoo_theme_generated"):
+                    self.assertTrue((hypr / "config" / f"{name}.lua").is_file(), name)
+                self.assertIn("apply", (hypr / "config" / "jugoo_theme_generated.lua").read_text())
 
                 # Jugoo rewrites hypridle.conf; upstream moves on.
                 (hypr / "hypridle.conf").write_text("lock_cmd = mio\n", encoding="utf-8")

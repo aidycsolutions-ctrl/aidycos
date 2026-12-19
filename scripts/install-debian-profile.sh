@@ -575,6 +575,10 @@ install_jugoo() {
     rm -rf "${shims}"
   fi
 
+  if ! aidycos_reparar_barra; then
+    echo "Aviso: a la barra de Jugoo le faltan dependencias; puede no aparecer." >&2
+  fi
+
   # Parche de iconos AidyC/AidyChat en Jugoo sin tocar /opt si el overlay ya lo trajo.
   install -d "${HOME}/.local/share/aidycos/patches"
   install -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/icons.py" \

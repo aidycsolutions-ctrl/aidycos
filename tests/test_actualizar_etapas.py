@@ -95,6 +95,24 @@ class ShimTests(unittest.TestCase):
         self.assertEqual(calls, ["sudo apt-get install -y --no-install-recommends nuevo",
                                  "sudo systemctl enable --now x.service"])
 
+    def test_one_conflict_does_not_leave_the_bar_without_its_packages(self) -> None:
+        script(self.bin / "sudo", f'''echo "sudo $*" >>"{self.log}"
+[[ "$*" == *choca* && "$*" != *trixie-backports* ]] && exit 100
+exit 0
+''')
+        calls = self.run_shims("sudo apt-get install -y python3-gi choca")
+        self.assertEqual(calls, ["sudo apt-get install -y python3-gi choca",
+                                 "sudo apt-get install -y python3-gi",
+                                 "sudo apt-get install -y choca",
+                                 "sudo apt-get install -y -t trixie-backports choca"])
+
+    def test_bar_packages_are_repaired_one_by_one(self) -> None:
+        script(self.bin / "dpkg-query", '[[ "${@: -1}" == *qtquick ]] && exit 1\necho installed\n')
+        self.run_shims("PATH=${PATH#*:}; aidycos_reparar_barra || true")
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(calls, [f"sudo apt-get install -y --no-install-recommends {name}"
+                                 for name in ("python3-pyqt6.qtquick", "qml6-module-qtquick")])
+
     def test_list_mode_changes_nothing(self) -> None:
         listing = self.root / "lista"
         calls = self.run_shims("sudo apt-get install -y ya-qt nuevo; sudo systemctl enable --now x.service;"
