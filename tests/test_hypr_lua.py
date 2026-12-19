@@ -159,6 +159,28 @@ class CompatTests(unittest.TestCase):
             # Neither the compat patch nor Jugoo's hypridle count as local changes.
             self.assertEqual(list((root / "home" / ".config").glob("hypr.aidycos-cambios-*")), [])
 
+    def test_symlinked_config_becomes_a_real_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "proyectos" / "hyprConfig"
+            (checkout / "config").mkdir(parents=True)
+            self._git(checkout, "init", "-q", "-b", "main")
+            (checkout / "config" / "local.lua").write_text("-- mío\n", encoding="utf-8")
+            hypr = root / ".config" / "hypr"
+            hypr.parent.mkdir()
+            hypr.symlink_to(checkout)
+            with unittest.mock.patch.multiple(apply_hypr_config, HYPR_DIR=hypr, DRY_RUN=False):
+                apply_hypr_config.materialize_symlink()
+                self.assertFalse(hypr.is_symlink())
+                self.assertEqual((hypr / "config" / "local.lua").read_text(encoding="utf-8"), "-- mío\n")
+                self.assertTrue((hypr / ".git").is_dir())
+                self.assertTrue((checkout / "config" / "local.lua").is_file())
+                # A dangling link only gets out of the way of the clone.
+                shutil.rmtree(hypr)
+                hypr.symlink_to(root / "no-existe")
+                apply_hypr_config.materialize_symlink()
+                self.assertFalse(hypr.is_symlink())
+
     def test_layer_survives_hyprland_without_get_loaded_plugins(self) -> None:
         text = (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")
         self.assertIn("if hl.get_loaded_plugins then", text)

@@ -25,10 +25,16 @@ from pathlib import Path
 
 
 def jugoo_dir() -> Path:
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        configured = (config / "aidycos/jugoo-source").read_text(encoding="utf-8").strip()
+    except OSError:
+        configured = ""
     for candidate in (
         os.environ.get("JUGOO_DIR", ""),
+        configured,
+        str(config / "jugoo"),
         "/opt/aidyc/jugoo",
-        str(Path.home() / ".local/share/aidycos/jugoo"),
     ):
         if candidate and (Path(candidate) / "shell/servicios/voz/aidycos_comandos.py").is_file():
             return Path(candidate)

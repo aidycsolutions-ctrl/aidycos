@@ -1,7 +1,7 @@
 """Probar un checkout de trabajo de Jugoo en la barra de AidyCOS.
 
 AidyCOS arranca la barra desde el checkout que indica
-``~/.config/aidycos/jugoo-source`` (por ejemplo ``~/.local/share/aidycos/jugoo``).
+``~/.config/aidycos/jugoo-source`` (normalmente ``~/.config/jugoo``).
 El checkout de trabajo (``AidyCOS/jugoo``) es otro worktree del mismo
 repositorio, en su propia rama. «Probar en la barra» fusiona los commits de la
 rama de trabajo en el checkout de la barra y la reinicia; «Quitar prueba» lo

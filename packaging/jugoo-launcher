@@ -47,16 +47,22 @@ if [ "${1:-}" = "action" ] && [ "$#" -ge 2 ]; then
 fi
 
 SOURCE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
-if [ -n "${AIDYCOS_JUGOO_SOURCE:-}" ]; then
-  JUGOO_DIR="${AIDYCOS_JUGOO_SOURCE}"
-elif [ -r "${SOURCE_FILE}" ]; then
-  IFS= read -r JUGOO_DIR <"${SOURCE_FILE}" || true
-else
-  # Compatibility for installations made before the source file was added.
-  JUGOO_DIR=/opt/aidyc/jugoo
+CONFIGURED=""
+if [ -r "${SOURCE_FILE}" ]; then
+  IFS= read -r CONFIGURED <"${SOURCE_FILE}" || true
 fi
-if [ -z "${JUGOO_DIR:-}" ] || [ ! -f "${JUGOO_DIR}/shell/__main__.py" ]; then
-  echo "jugoo: no se encontró un checkout válido en ${JUGOO_DIR:-<sin ruta>}. Reaplica el perfil AidyCOS." >&2
+# The file goes before the environment: the bar exports its own path, so after
+# an update moved Jugoo, a restarted bar would inherit the old one and go back.
+JUGOO_DIR=""
+for candidate in "${CONFIGURED}" "${AIDYCOS_JUGOO_SOURCE:-}" \
+  "${XDG_CONFIG_HOME:-${HOME}/.config}/jugoo" /opt/aidyc/jugoo; do
+  if [ -n "${candidate}" ] && [ -f "${candidate}/shell/__main__.py" ]; then
+    JUGOO_DIR="${candidate}"
+    break
+  fi
+done
+if [ -z "${JUGOO_DIR}" ]; then
+  echo "jugoo: no se encontró un checkout válido en ${CONFIGURED:-~/.config/jugoo}. Reaplica el perfil AidyCOS." >&2
   exit 1
 fi
 export AIDYCOS_JUGOO_SOURCE="${JUGOO_DIR}"

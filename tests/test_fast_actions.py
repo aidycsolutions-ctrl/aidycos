@@ -45,7 +45,9 @@ class JugooFastActionTest(unittest.TestCase):
                 tool.write_text(body, encoding="utf-8")
                 tool.chmod(0o755)
             home = tmp_path / "home"
-            (home / ".local" / "share" / "aidycos" / "jugoo" / "shell").mkdir(parents=True)
+            shell = home / ".config" / "jugoo" / "shell"
+            shell.mkdir(parents=True)
+            (shell / "__main__.py").touch()
             log = tmp_path / "log"
             log.touch()
             env = {

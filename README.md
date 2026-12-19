@@ -105,7 +105,8 @@ curl -fsSL https://raw.githubusercontent.com/aidycsolutions-ctrl/aidycos/main/in
 El subrepositorio `jugoo/` es para desarrollo y puede estar en una rama de
 trabajo. Las instalaciones normales toman Jugoo del `main` del fork
 `aidycsolutions-ctrl/jugoo`, que sigue los cambios revisados de `CarlosJGO/jugoo`.
-AidyCOS guarda la ruta activa en `~/.config/aidycos/jugoo-source`; el lanzador,
+Jugoo se instala en `~/.config/jugoo` y Hyprland en `~/.config/hypr`, con permisos
+del usuario. AidyCOS guarda la ruta activa de Jugoo en `~/.config/aidycos/jugoo-source`; el lanzador,
 los atajos y el observador de tareas usan esa única ruta. Para seleccionar un
 checkout de integración concreto durante la instalación, indica su ruta así:
 
@@ -114,7 +115,7 @@ AIDYCOS_JUGOO_SOURCE="$HOME/Documentos/Proyectos_AidyC/AidyCOS/jugoo" \
   ./scripts/install-debian-profile.sh --no-reboot
 ```
 
-La ruta indicada se copia a `/opt/aidyc/jugoo`; sin esa variable, se clona `main` del fork. Puedes forzar otra rama con `AIDYCOS_JUGOO_REF`.
+La ruta indicada se copia a `~/.config/jugoo`; sin esa variable, se clona `main` del fork. Los equipos que tenían Jugoo en `/opt/aidyc/jugoo` (o en otra carpeta) pasan a `~/.config/jugoo` en la siguiente actualización: se llevan las notas y las fotos de perfil, y la copia de `/opt` se quita cuando la barra ya usa la nueva. Si ya existía un `~/.config/jugoo` que no instaló AidyCOS, se conserva como `~/.config/jugoo.aidycos-preserved`. Cada actualización reemplaza la copia que instala AidyCOS; si la editaste, la versión con tus cambios queda en `~/.config/jugoo.aidycos-cambios-<fecha>`. Puedes forzar otra rama con `AIDYCOS_JUGOO_REF`.
 
 En SDDM elige **Hyprland** como sesión; normalmente quedará recordada para los siguientes inicios. Si las fuentes de APT del equipo están incompletas, AidyCOS agrega archivos dedicados y no reemplaza archivos de terceros.
 

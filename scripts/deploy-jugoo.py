@@ -1,24 +1,44 @@
 #!/usr/bin/env python3
-"""Deploy the official Jugoo checkout without replacing unmanaged data."""
+"""Deploy the official Jugoo checkout (to ~/.config/jugoo) without losing user data.
+
+A copy AidyCOS did not install is set aside, never deleted. The copy AidyCOS
+manages is replaced on every update, but the user can now edit it: if it holds
+local edits or commits, it is kept as ``jugoo.aidycos-cambios-<fecha>``.
+"""
 
 from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
 MARKER = ".aidycos-managed"
 
+# Files Jugoo writes for this user inside its own tree (ignored by its git).
+USER_DATA = ("notas", ".vendor", "shell/assets/usuario.*", "shell/assets/pc.*")
+
+# Written by the profile on top of the deployed tree: not the user's edits.
+PROFILE_FILES = {MARKER, "shell/bar_icons.py", "shell/user_icon_paths.py"}
+
+
+def _git(root: Path, *args: str) -> str | None:
+    if not (root / ".git").exists():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
 
 def publish_tree(root: Path) -> None:
-    """The deploy runs as root. A 0700 clone, or a private /opt/aidyc from the
-    POS install, would leave the desktop user unable to enter the tree.
-    """
-    parent = root.parent
-    if parent.is_dir() and not parent.is_symlink():
-        parent.chmod(parent.stat().st_mode | 0o755)
+    """Make the tree readable. Its parent (~/.config) keeps its own permissions."""
     for path in [root, *root.rglob("*")]:
         if path.is_symlink():
             continue
@@ -29,7 +49,45 @@ def publish_tree(root: Path) -> None:
             path.chmod(mode | 0o644)
 
 
-def deploy(source: Path, destination: Path) -> None:
+def has_local_changes(root: Path) -> bool:
+    """True when a managed copy holds edits or commits that are not AidyCOS's."""
+    status = _git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+    if status is None:
+        return False
+    if any(entry[3:] not in PROFILE_FILES for entry in status.split("\0") if entry):
+        return True
+    deployed = ""
+    for line in (root / MARKER).read_text(encoding="utf-8").splitlines():
+        if line.startswith("commit "):
+            deployed = line.split()[1]
+    head = (_git(root, "rev-parse", "HEAD") or "").strip()
+    return bool(deployed and head and deployed != head)
+
+
+def carry_user_data(previous: Path, target: Path) -> None:
+    """Copy Jugoo's per-user files; what ``target`` already has wins."""
+    for pattern in USER_DATA:
+        # One profile photo only: usuario.png and usuario.jpg must not coexist.
+        if pattern.endswith(".*") and any(target.glob(pattern)):
+            continue
+        for item in sorted(previous.glob(pattern)):
+            files = [item] if item.is_file() else [p for p in item.rglob("*") if p.is_file()]
+            for path in files:
+                destination = target / path.relative_to(previous)
+                if destination.exists():
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, destination)
+
+
+def _free_name(path: Path) -> Path:
+    return path if not (path.exists() or path.is_symlink()) else path.with_name(
+        f"{path.name}-{time.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    )
+
+
+def deploy(source: Path, destination: Path, legacy: Path | None = None) -> None:
+    """Replace ``destination``; ``legacy`` is the old /opt copy to take user data from."""
     source = source.resolve(strict=True)
     destination = destination.absolute()
     if destination.exists() and source == destination.resolve():
@@ -44,48 +102,59 @@ def deploy(source: Path, destination: Path) -> None:
         )
     )
     staging.rmdir()
-    shutil.copytree(source, staging, symlinks=True)
-    (staging / MARKER).write_text("Instalación gestionada por AidyCOS.\n", encoding="utf-8")
-    if destination.exists():
-        if not (destination / MARKER).is_file():
-            legacy = destination.with_name(destination.name + ".aidycos-preserved")
-            if legacy.exists():
-                shutil.rmtree(staging)
-                raise SystemExit(
-                    f"El destino no está gestionado y ya existe la copia preservada: {legacy}"
-                )
-            destination.rename(legacy)
-            try:
-                staging.rename(destination)
-            except OSError:
-                legacy.rename(destination)
-                raise
-            print(f"Se conservó la instalación anterior de Jugoo en {legacy}")
-            publish_tree(destination)
-            return
-
-        previous = destination.with_name(
-            destination.name + ".aidycos-old-" + uuid.uuid4().hex
+    try:
+        shutil.copytree(source, staging, symlinks=True)
+        commit = (_git(staging, "rev-parse", "HEAD") or "").strip()
+        (staging / MARKER).write_text(
+            "Instalación gestionada por AidyCOS.\n" + (f"commit {commit}\n" if commit else ""),
+            encoding="utf-8",
         )
-        destination.rename(previous)
-        try:
-            staging.rename(destination)
-        except OSError:
-            previous.rename(destination)
-            raise
-        shutil.rmtree(previous)
-        publish_tree(destination)
+        # Only when moving out of /opt: later on the user's data here is newer.
+        managed = (destination / MARKER).is_file()
+        if legacy is not None and legacy.is_dir() and not managed:
+            carry_user_data(legacy, staging)
+        if destination.is_dir():
+            carry_user_data(destination, staging)
+        publish_tree(staging)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    if not destination.exists() and not destination.is_symlink():
+        staging.rename(destination)
         return
-    staging.rename(destination)
-    publish_tree(destination)
+
+    keep = ""
+    if not managed:
+        previous = _free_name(destination.with_name(destination.name + ".aidycos-preserved"))
+        keep = "Se conservó la instalación anterior de Jugoo en"
+    elif has_local_changes(destination):
+        previous = _free_name(
+            destination.with_name(f"{destination.name}.aidycos-cambios-{time.strftime('%Y%m%d%H%M%S')}")
+        )
+        keep = "Había cambios locales en Jugoo; copia en"
+    else:
+        previous = destination.with_name(destination.name + ".aidycos-old-" + uuid.uuid4().hex)
+    destination.rename(previous)
+    try:
+        staging.rename(destination)
+    except OSError:
+        previous.rename(destination)
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if keep:
+        print(f"{keep} {previous}")
+    else:
+        shutil.rmtree(previous)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--legacy", type=Path, default=None, help="copia vieja de la que se traen los datos del usuario")
     args = parser.parse_args()
-    deploy(args.source, args.destination)
+    deploy(args.source, args.destination, args.legacy)
 
 
 if __name__ == "__main__":

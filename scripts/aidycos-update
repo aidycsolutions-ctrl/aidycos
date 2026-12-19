@@ -15,11 +15,14 @@ JUGOO_PENDING="${DATA_HOME}/aidycos/jugoo-pendiente"
 # Last GitHub answer, read by Configuración to say whether this PC is current.
 UPDATE_STATE="${DATA_HOME}/aidycos/update-state.json"
 JUGOO_SOURCE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
-JUGOO_SOURCE="${AIDYCOS_JUGOO_SOURCE:-}"
-if [[ -z "${JUGOO_SOURCE}" && -r "${JUGOO_SOURCE_FILE}" ]]; then
+JUGOO_SOURCE=""
+if [[ -r "${JUGOO_SOURCE_FILE}" ]]; then
   IFS= read -r JUGOO_SOURCE <"${JUGOO_SOURCE_FILE}" || true
 fi
-JUGOO_SOURCE="${JUGOO_SOURCE:-/opt/aidyc/jugoo}"
+JUGOO_SOURCE="${JUGOO_SOURCE:-${XDG_CONFIG_HOME:-${HOME}/.config}/jugoo}"
+# Inherited when the bar opens this updater: it is the running path, not a
+# source chosen for the installer.
+unset AIDYCOS_JUGOO_SOURCE
 LOCK="${DATA_HOME}/aidycos/update-check.lock"
 ACTION="${1:---check}"
 
