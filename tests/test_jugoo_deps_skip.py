@@ -49,6 +49,7 @@ class JugooDepsSkipTests(unittest.TestCase):
         script = (
             "set -euo pipefail\n"
             'pkg_installed() { [[ " ${INSTALLED} " == *" $1 "* ]]; }\n'
+            'aidycos_shims() { mkdir -p "$1"; }\n'
             "deps() {\n"
             f'  local jugoo_dir="{self.jugoo}" data_home="{self.data}"\n'
             f"{deps_block()}"

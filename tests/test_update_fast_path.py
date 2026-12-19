@@ -133,10 +133,10 @@ rm -f "$LOCK"
 
     def test_update_restarts_running_bar_after_jugoo_deploy(self) -> None:
         # The bar keeps its imported modules: without a restart a deployed
-        # /opt/aidyc/jugoo only showed up after Super+Shift+J or a new session.
+        # Jugoo only showed up after Super+Shift+J or a new session.
         text = INSTALLER.read_text(encoding="utf-8")
         self.assertLess(
-            text.index('sudo python3 "${ROOT}/scripts/deploy-jugoo.py"'),
+            text.index('  python3 "${ROOT}/scripts/deploy-jugoo.py"'),
             text.index("  JUGOO_CHANGED=1\n  trap - RETURN"),
         )
         self.assertLess(text.index("\nreload_hypr_windows\n"), text.index("\nrestart_jugoo_shell\n"))

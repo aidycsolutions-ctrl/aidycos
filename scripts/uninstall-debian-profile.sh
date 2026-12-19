@@ -437,6 +437,36 @@ remove_system_binaries() {
   done
 }
 
+# Jugoo in ~/.config/jugoo: only the copy AidyCOS deployed (it has a marker) is
+# removed; a checkout of the user stays.
+restore_or_remove_user_jugoo() {
+  local config_home dest preserved edits deployed head
+  if [[ -n "${SYSROOT}" ]]; then
+    config_home="$(sys /home/testuser)/.config"
+  else
+    config_home="${XDG_CONFIG_HOME:-${HOME}/.config}"
+  fi
+  dest="${config_home}/jugoo"
+  preserved="${dest}.aidycos-preserved"
+  [[ -f "${dest}/.aidycos-managed" ]] || return 0
+  edits="$(git -C "${dest}" status --porcelain 2>/dev/null \
+    | grep -vE ' (\.aidycos-managed|shell/bar_icons\.py|shell/user_icon_paths\.py)$' || true)"
+  # Commits made on top of the deployed one are the user's work too.
+  deployed="$(sed -n 's/^commit //p' "${dest}/.aidycos-managed")"
+  head="$(git -C "${dest}" rev-parse HEAD 2>/dev/null || true)"
+  if [[ -n "${edits}" || ( -n "${deployed}" && -n "${head}" && "${deployed}" != "${head}" ) ]]; then
+    run_for_path "${dest}" mv "${dest}" "${dest}.aidycos-cambios-$(date +%Y%m%d%H%M%S)"
+    log "Jugoo tenía cambios tuyos; se conservan junto a ${dest}"
+  else
+    remove_path "${dest}"
+  fi
+  remove_path "${config_home}/aidycos/jugoo-source"
+  if [[ -e "${preserved}" || -L "${preserved}" ]]; then
+    run_for_path "${dest}" mv "${preserved}" "${dest}"
+    log "Se restauró Jugoo previo en ${dest}"
+  fi
+}
+
 restore_or_remove_jugoo() {
   local jugoo preserved
   jugoo="$(sys /opt/aidyc/jugoo)"
@@ -452,6 +482,7 @@ restore_or_remove_jugoo() {
   else
     remove_path "${jugoo}"
   fi
+  restore_or_remove_user_jugoo
   remove_path "$(sys /opt/aidyc/aidylink)"
   remove_path "$(sys /opt/aidyc/aidyship)"
   remove_path "$(sys /opt/aidyc/aidycalc)"

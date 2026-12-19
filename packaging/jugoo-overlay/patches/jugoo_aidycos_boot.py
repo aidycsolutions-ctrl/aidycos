@@ -1,4 +1,4 @@
-"""Load Jugoo with AidyCOS patches without rewriting /opt when possible."""
+"""Load Jugoo with AidyCOS patches without rewriting its checkout."""
 from __future__ import annotations
 
 import importlib
@@ -434,7 +434,7 @@ def _jugoo_revision() -> str:
         result = None
     if result is not None and result.returncode == 0 and result.stdout.strip():
         return result.stdout.strip()
-    # /opt is root's: git refuses it ("dubious ownership"); the profile stamps it.
+    # Without git data in the tree, use what the profile stamped.
     return _first_word(AIDYCOS_DATA / "jugoo-deploy-stamp")
 
 

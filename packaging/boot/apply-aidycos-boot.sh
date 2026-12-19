@@ -51,6 +51,21 @@ if [[ ! -f "${ROOT}/packaging/boot/aidycos-boot-gfxmode" ]]; then
   exit 1
 fi
 
+# Only these files end up inside the initramfs. The GRUB resolution does not:
+# plugging in another monitor must not rebuild it for every kernel.
+initramfs_already_current() {
+  local name line
+  [[ -L /usr/share/plymouth/themes/default.plymouth ]] || return 1
+  [[ "$(readlink /usr/share/plymouth/themes/default.plymouth)" == "${PLYMOUTH_THEME_DIR}/aidycos.plymouth" ]] || return 1
+  grep -qx 'FRAMEBUFFER=y' /etc/initramfs-tools/conf.d/aidycos-framebuffer 2>/dev/null || return 1
+  for line in Theme=aidycos ShowDelay=0 DeviceTimeout=8; do
+    grep -qx "${line}" /etc/plymouth/plymouthd.conf 2>/dev/null || return 1
+  done
+  for name in AidyCOS.png aidycos.plymouth aidycos.script; do
+    cmp -s "${ROOT}/packaging/plymouth/${name}" "${PLYMOUTH_THEME_DIR}/${name}" || return 1
+  done
+}
+
 # update-grub + update-initramfs -k all is the slow part of every profile
 # reapply. Skip both when the generated boot files already match.
 boot_already_current() {
@@ -117,7 +132,19 @@ if boot_already_current; then
   exit 0
 fi
 
-run_root apt-get install -y --no-install-recommends plymouth plymouth-themes python3-pil >/dev/null
+# Before copying anything below: compare with what the last initramfs took in.
+rebuild_initramfs=1
+if initramfs_already_current; then
+  rebuild_initramfs=0
+fi
+
+missing=()
+for pkg in plymouth plymouth-themes python3-pil; do
+  dpkg-query -W -f='${db:Status-Status}' "${pkg}" 2>/dev/null | grep -qx installed || missing+=("${pkg}")
+done
+if ((${#missing[@]})); then
+  run_root apt-get install -y --no-install-recommends "${missing[@]}" >/dev/null
+fi
 run_root install -d -m 0755 "${PLYMOUTH_THEME_DIR}"
 run_root install -D -m 0644 "${ROOT}/packaging/plymouth/AidyCOS.png" "${PLYMOUTH_THEME_DIR}/AidyCOS.png"
 run_root install -m 0644 "${ROOT}/packaging/plymouth/aidycos.plymouth" "${PLYMOUTH_THEME_DIR}/aidycos.plymouth"
@@ -248,8 +275,11 @@ if [[ -f "${linux_generator}" ]] && run_root grep -q '^quiet_boot="0"$' "${linux
 fi
 
 run_root "${UPDATE_GRUB}"
-if [[ -n "${UPDATE_INITRAMFS}" ]]; then
+if [[ -n "${UPDATE_INITRAMFS}" && "${rebuild_initramfs}" == 1 ]]; then
   run_root "${UPDATE_INITRAMFS}" -u -k all
+  if [[ -n "${AIDYCOS_PIDE_FILE:-}" ]]; then
+    printf 'reiniciar\tnueva pantalla de arranque\n' >>"${AIDYCOS_PIDE_FILE}"
+  fi
 fi
 
 echo "Arranque gráfico AidyCOS aplicado (GRUB oculto + Plymouth con logo)."

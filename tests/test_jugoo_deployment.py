@@ -59,14 +59,14 @@ class JugooDeploymentTests(unittest.TestCase):
             self.assertEqual((destination / "shell" / "__main__.py").read_text(), "official v2")
             self.assertEqual((preserved / "iso-version.txt").read_text(), "ISO copy")
 
-    def test_private_clone_and_opt_stay_readable_by_the_desktop_user(self) -> None:
+    def test_private_clone_becomes_readable_but_config_keeps_its_mode(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = make_source(root / "official", "official v1")
             source.chmod(0o700)
             (source / "shell").chmod(0o700)
-            parent = root / "opt" / "aidyc"
-            parent.mkdir(parents=True)
+            parent = root / ".config"
+            parent.mkdir()
             parent.chmod(0o700)
             destination = parent / "jugoo"
 
@@ -74,11 +74,7 @@ class JugooDeploymentTests(unittest.TestCase):
 
             self.assertEqual(destination.stat().st_mode & 0o005, 0o005)
             self.assertEqual((destination / "shell").stat().st_mode & 0o005, 0o005)
-            self.assertEqual(
-                (destination / "shell" / "__main__.py").stat().st_mode & 0o004,
-                0o004,
-            )
-            self.assertEqual(parent.stat().st_mode & 0o005, 0o005)
+            self.assertEqual(parent.stat().st_mode & 0o777, 0o700)
 
     def test_launcher_and_user_service_override_share_system_entry_point(self) -> None:
         launcher = (ROOT / "packaging" / "jugoo-launcher").read_text(encoding="utf-8")
@@ -100,11 +96,8 @@ class JugooDeploymentTests(unittest.TestCase):
         apply_hypr = (ROOT / "scripts" / "apply-hypr-config.py").read_text(encoding="utf-8")
         self.assertNotIn('Path("/usr/local/bin/jugoo")', apply_hypr)
         self.assertIn('jugoo_ref="${AIDYCOS_JUGOO_REF:-main}"', installer)
-        self.assertIn('"${config_home}/aidycos/jugoo-source"', installer)
-        self.assertLess(
-            installer.index('sudo chmod -R a+rX "${jugoo_dir}"'),
-            installer.index('(cd "${jugoo_dir}" && python3 -m shell --install)'),
-        )
+        self.assertIn('jugoo_source_file="${config_home}/aidycos/jugoo-source"', installer)
+        self.assertIn('local jugoo_dir="${config_home}/jugoo"', installer)
         self.assertIn("seed-desktop-defaults.py", installer)
         # Binds and autostart of the AidyCOS layer (Lua, on top of hyprConfig).
         layer = (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")

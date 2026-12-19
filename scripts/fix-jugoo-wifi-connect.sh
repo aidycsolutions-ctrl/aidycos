@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARGET="${1:-/opt/aidyc/jugoo}"
+TARGET="${1:-${XDG_CONFIG_HOME:-${HOME}/.config}/jugoo}"
 
 if [[ ! -d "${TARGET}/shell" ]]; then
   echo "No hay Jugoo en ${TARGET}" >&2

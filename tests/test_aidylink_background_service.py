@@ -49,7 +49,7 @@ class AidyLinkBackgroundServiceTests(unittest.TestCase):
             self.assertIn('rm -f "${wants_dir}/aidylink.service"', script)
             self.assertIn("enable --now aidylink.timer", script)
             self.assertIn("is-active --quiet aidylink.service", script)
-        self.assertIn('installer=\"\\${source_dir}/scripts/install-debian-profile.sh\"', auto_update)
+        self.assertIn("-path '*/scripts/install-debian-profile.sh'", auto_update)
 
     def test_cloud_poll_resumes_after_an_empty_offline_cycle(self) -> None:
         class FakeBridge:

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# AidyCOS installs its own copy of the helper. Jugoo's tree (/opt/aidyc/jugoo or
-# the checkout in ~/.config/aidycos/jugoo-source) is only a fallback: the fork
-# deployed to /opt does not ship aidyc_install.py, so relying on it left
+# AidyCOS installs its own copy of the helper. Jugoo's tree (~/.config/jugoo or
+# the path in ~/.config/aidycos/jugoo-source) is only a fallback: the deployed
+# fork may not ship aidyc_install.py --update, so relying on it left
 # "Actualizar AidyC" failing with "No se encontró el actualizador".
 RELATIVE="shell/servicios/aplicaciones/aidyc_install.py"
 candidates=(/usr/local/libexec/aidycos/aidyc_install.py)
@@ -12,7 +12,7 @@ if [[ -r "${jugoo_source_file}" ]]; then
   IFS= read -r jugoo_source <"${jugoo_source_file}" || true
   [[ -n "${jugoo_source:-}" ]] && candidates+=("${jugoo_source}/${RELATIVE}")
 fi
-candidates+=("/opt/aidyc/jugoo/${RELATIVE}")
+candidates+=("${XDG_CONFIG_HOME:-${HOME}/.config}/jugoo/${RELATIVE}" "/opt/aidyc/jugoo/${RELATIVE}")
 
 for helper in "${candidates[@]}"; do
   if [[ -r "${helper}" ]] && grep -q "def update_aidyc(" "${helper}"; then

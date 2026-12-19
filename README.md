@@ -105,7 +105,8 @@ curl -fsSL https://raw.githubusercontent.com/aidycsolutions-ctrl/aidycos/main/in
 El subrepositorio `jugoo/` es para desarrollo y puede estar en una rama de
 trabajo. Las instalaciones normales toman Jugoo del `main` del fork
 `aidycsolutions-ctrl/jugoo`, que sigue los cambios revisados de `CarlosJGO/jugoo`.
-AidyCOS guarda la ruta activa en `~/.config/aidycos/jugoo-source`; el lanzador,
+Jugoo se instala en `~/.config/jugoo` y Hyprland en `~/.config/hypr`, con permisos
+del usuario. AidyCOS guarda la ruta activa de Jugoo en `~/.config/aidycos/jugoo-source`; el lanzador,
 los atajos y el observador de tareas usan esa única ruta. Para seleccionar un
 checkout de integración concreto durante la instalación, indica su ruta así:
 
@@ -114,7 +115,16 @@ AIDYCOS_JUGOO_SOURCE="$HOME/Documentos/Proyectos_AidyC/AidyCOS/jugoo" \
   ./scripts/install-debian-profile.sh --no-reboot
 ```
 
-La ruta indicada se copia a `/opt/aidyc/jugoo`; sin esa variable, se clona `main` del fork. Puedes forzar otra rama con `AIDYCOS_JUGOO_REF`.
+La ruta indicada se copia a `~/.config/jugoo`; sin esa variable, se clona `main` del fork. Los equipos que tenían Jugoo en `/opt/aidyc/jugoo` (o en otra carpeta) pasan a `~/.config/jugoo` en la siguiente actualización: se llevan las notas y las fotos de perfil, y la copia de `/opt` se quita cuando la barra ya usa la nueva. Si ya existía un `~/.config/jugoo` que no instaló AidyCOS, se conserva como `~/.config/jugoo.aidycos-preserved`. Cada actualización reemplaza la copia que instala AidyCOS; si la editaste, la versión con tus cambios queda en `~/.config/jugoo.aidycos-cambios-<fecha>`. Puedes forzar otra rama con `AIDYCOS_JUGOO_REF`.
+
+### Actualizar
+
+La actualización (`Super+Shift+U` o `aidycos-update`) va en dos etapas:
+
+1. **Descargar.** Baja todo a `~/.cache/aidycos/actualizacion` con la prioridad más baja: AidyCOS, Jugoo, Hyprland, la voz y los paquetes que falten. El sistema no cambia; si se cae la red, el equipo queda como estaba.
+2. **Aplicar.** Avisa «Todo descargado. Aplicando…» e instala de una vez lo descargado. Al final dice si hace falta reiniciar, cerrar sesión o nada; el equipo solo se reinicia si eliges «Reiniciar ahora».
+
+Solo se instalan los paquetes que faltan: los que ya están no suben de versión con AidyCOS, sino con `sudo apt upgrade`. Si añades un paquete al instalador, ponlo también en `scripts/lib-actualizar.sh` para que se descargue en la primera etapa (`tests/test_actualizar_etapas.py` lo comprueba).
 
 En SDDM elige **Hyprland** como sesión; normalmente quedará recordada para los siguientes inicios. Si las fuentes de APT del equipo están incompletas, AidyCOS agrega archivos dedicados y no reemplaza archivos de terceros.
 

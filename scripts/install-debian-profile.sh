@@ -5,11 +5,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DRY_RUN=0
 NO_REBOOT=0
+SOLO_PREPARAR=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --no-reboot) NO_REBOOT=1 ;;
-    -h|--help) echo "Uso: install-debian-profile.sh [--dry-run] [--no-reboot]"; exit 0 ;;
+    --preparar) SOLO_PREPARAR=1 ;;
+    -h|--help)
+      echo "Uso: install-debian-profile.sh [--dry-run] [--no-reboot] [--preparar]"
+      echo "  --preparar  descarga lo que necesita la actualización y no cambia nada"
+      exit 0 ;;
     *) echo "Opción desconocida: $arg" >&2; exit 2 ;;
   esac
 done
@@ -29,7 +34,8 @@ Vista previa del perfil AidyCOS para Debian 13:
   * Verificar fuentes oficiales de Debian y añadir trixie-backports si faltan paquetes.
   * Instalar el conjunto de paquetes del perfil Hyprland/SDDM/Wayland/Jugoo.
   * Instalar AidyC Explorer con Nemo, su icono en GTK y la acción segura para etiquetar USB.
-  * Instalar la CLI AidyCOS y Jugoo para el usuario actual.
+  * Instalar la CLI AidyCOS y Jugoo (en ~/.config/jugoo) para el usuario actual.
+  * Llevar a ~/.config/jugoo las instalaciones de Jugoo en /opt/aidyc/jugoo y quitar la copia duplicada.
   * Configurar el comprobador diario de actualizaciones de AidyCOS, con confirmación antes de aplicar.
   * Instalar el comando y acceso de menú para buscar actualizaciones Linux de AidyC.
   * Quitar la versión anterior del paquete AidyC si está instalada (conservar sus datos).
@@ -227,13 +233,14 @@ apt_install_missing() {
   fi
 }
 
+# On an update install only what is missing: `aidycos install --apply` asks APT
+# for the whole list and upgrades everything that has a newer version.
 desktop_packages_present() {
-  local line pkg
+  local line
   line="$("${HOME}/.local/bin/aidycos" plan aidyc-desktop 2>/dev/null | sed -n 's/^Paquetes: //p' | head -n1)"
   [[ -n "${line}" && "${line}" != "ninguno" ]] || return 1
-  for pkg in ${line}; do
-    pkg_installed "${pkg}" || return 1
-  done
+  # shellcheck disable=SC2086
+  apt_install_missing ${line}
 }
 
 # -f rebuilds every icon. On an update, refresh only if files are newer, and
@@ -362,6 +369,33 @@ if [[ -f /var/lib/aidycos/profile-installed ]]; then
   echo "Actualizando AidyCOS: se omite lo que ya coincide."
 fi
 
+# shellcheck source=scripts/lib-actualizar.sh
+source "${ROOT}/scripts/lib-actualizar.sh"
+# Todo se descarga antes de tocar nada; si falla la red, el equipo queda igual.
+# aidycos-update ya lo hizo con --preparar; aquí se cubre al actualizador viejo.
+if [[ "${PROFILE_REFRESH}" == 1 || "${SOLO_PREPARAR}" == 1 ]]; then
+  if [[ "${SOLO_PREPARAR}" == 1 ]] || ! aidycos_preparado "${AIDYCOS_PREPARADO:-}" "${ROOT}"; then
+    AIDYCOS_PREPARADO="$(aidycos_cache_dir)"
+    if ! nice -n 19 ionice -c 3 bash "${ROOT}/scripts/preparar-actualizacion.sh" "${AIDYCOS_PREPARADO}"; then
+      echo "No se pudo descargar la actualización completa; no se cambió nada." >&2
+      exit 1
+    fi
+  fi
+  if [[ "${SOLO_PREPARAR}" == 1 ]]; then
+    exit 0
+  fi
+  export AIDYCOS_PREPARADO
+  aidycos_usar_copias "${AIDYCOS_PREPARADO}"
+  # El escritorio va primero: apt, g++ o initramfs no deben trabar el equipo.
+  renice -n 10 -p $$ >/dev/null 2>&1 || true
+  ionice -c 2 -n 7 -p $$ >/dev/null 2>&1 || true
+else
+  unset AIDYCOS_PREPARADO
+fi
+export AIDYCOS_PIDE_FILE="${XDG_DATA_HOME:-${HOME}/.local/share}/aidycos/update-pide"
+mkdir -p "$(dirname "${AIDYCOS_PIDE_FILE}")"
+: >"${AIDYCOS_PIDE_FILE}"
+
 prune_redundant_aidycos_sources
 
 sources_changed=0
@@ -463,12 +497,18 @@ sudo install -m 0644 "${ROOT}/packaging/sddm/aidycos/metadata.desktop" "${SDDM_T
 sudo install -m 0644 "${ROOT}/packaging/sddm/aidycos/theme.conf" "${SDDM_THEME_DIR}/theme.conf"
 sudo install -m 0644 "${ROOT}/packaging/plymouth/AidyCOS.png" "${SDDM_THEME_DIR}/aidycos.png"
 
+# shellcheck source=scripts/lib-jugoo-home.sh
+source "${ROOT}/scripts/lib-jugoo-home.sh"
+
 install_jugoo() {
   local config_home="${XDG_CONFIG_HOME:-${HOME}/.config}"
-  local jugoo_dir=/opt/aidyc/jugoo
+  # Ruta original de Jugoo, del usuario. Antes se instalaba en /opt/aidyc/jugoo
+  # (de root) y convivía con esta: dos copias y carpetas sin permiso de escritura.
+  local jugoo_dir="${config_home}/jugoo"
+  local jugoo_source_file="${config_home}/aidycos/jugoo-source"
   local jugoo_source
   local staging_dir
-  local source_dir="${AIDYCOS_JUGOO_SOURCE:-}"
+  local source_dir configured_source="" jugoo_moved=0
   # La rama de integración sigue el fork de Carlos con los cambios de AidyCOS.
   local jugoo_ref="${AIDYCOS_JUGOO_REF:-main}"
   local data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
@@ -480,55 +520,68 @@ install_jugoo() {
   local jugoo_stamp=""
   local skip_jugoo_fetch=0
 
-  # Continue using the explicitly selected per-user integration checkout.
-  # The nested sub-repository may be on a feature branch and is not the update
-  # source; without a selected checkout, install from aidycsolutions-ctrl/main.
-  if [[ -z "${source_dir}" && -r "${config_home}/aidycos/jugoo-source" ]]; then
-    local configured_source
-    IFS= read -r configured_source <"${config_home}/aidycos/jugoo-source" || true
-    if [[ -n "${configured_source}" \
-       && "$(readlink -f "${configured_source}" 2>/dev/null || true)" != "$(readlink -f "${jugoo_dir}" 2>/dev/null || true)" \
-       && -f "${configured_source}/shell/__main__.py" \
-       && -e "${configured_source}/.git" ]]; then
-      if git -C "${configured_source}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        local upstream_ref="refs/remotes/aidycos-update/${jugoo_ref}"
-        # A checkout that cannot take GitHub's Jugoo on its own (local edits or
-        # merge conflicts) is left exactly as it is and the rest of the profile
-        # still applies. Returning 1 here used to abort the whole update under
-        # set -e: the marker was never written, so Super+Shift+U offered the same
-        # update again and again and the profile stayed half applied.
-        if git -C "${configured_source}" fetch --quiet \
-          https://github.com/aidycsolutions-ctrl/jugoo.git \
-          "refs/heads/${jugoo_ref}:${upstream_ref}"; then
-          if ! git -C "${configured_source}" merge-base --is-ancestor "${upstream_ref}" HEAD; then
-            local upstream_sha pending_reason=""
-            upstream_sha="$(git -C "${configured_source}" rev-parse "${upstream_ref}")"
-            if [[ -n "$(git -C "${configured_source}" status --porcelain)" ]]; then
-              pending_reason="cambios-locales"
-              echo "Aviso: el checkout activo de Jugoo (${configured_source}) tiene cambios sin guardar;" >&2
-              echo "no se mezcla Jugoo de GitHub (${upstream_sha:0:8}). El resto del perfil sigue." >&2
-            elif ! git -C "${configured_source}" merge-tree --write-tree --name-only \
-              --no-messages HEAD "${upstream_ref}" >/dev/null 2>&1; then
-              pending_reason="conflictos"
-              echo "Aviso: Jugoo de GitHub (${upstream_sha:0:8}) choca con la integración local en ${configured_source}." >&2
-              echo "No se toca el checkout; fusiónalo a mano (scripts/sync-carlos-upstream.sh --log). El resto del perfil sigue." >&2
-            elif ! git -C "${configured_source}" merge --no-edit "${upstream_ref}"; then
-              git -C "${configured_source}" merge --abort >/dev/null 2>&1 || true
-              pending_reason="conflictos"
-              echo "Aviso: no se pudo fusionar Jugoo de GitHub (${upstream_sha:0:8}); el checkout quedó como estaba." >&2
-            fi
-            if [[ -n "${pending_reason}" ]]; then
-              mkdir -p "$(dirname "${jugoo_pending_file}")"
-              printf '%s %s %s\n' "${upstream_sha}" "${pending_reason}" "${configured_source}" \
-                >"${jugoo_pending_file}"
-            fi
-          fi
+  if [[ -r "${jugoo_source_file}" ]]; then
+    IFS= read -r configured_source <"${jugoo_source_file}" || true
+  fi
+  source_dir="$(jugoo_explicit_source "${AIDYCOS_JUGOO_SOURCE:-}" "${configured_source}" "${jugoo_dir}")"
+  jugoo_remove_old_link "${data_home}"
+  jugoo_clear_dest_link "${jugoo_dir}"
+  if [[ -d "${jugoo_dir}" && -n "$(find "${jugoo_dir}/" ! -user "$(id -un)" -print -quit 2>/dev/null)" ]]; then
+    sudo chown -R "$(id -u):$(id -g)" "${jugoo_dir}/"
+  fi
+
+  # The bar runs a user checkout somewhere else: bring it to ~/.config/jugoo.
+  if [[ -z "${source_dir}" ]] && jugoo_is_user_checkout "${configured_source}" \
+    && ! jugoo_same_path "${configured_source}" "${jugoo_dir}" \
+    && ! jugoo_same_path "${configured_source}" "${JUGOO_LEGACY_DIR}"; then
+    jugoo_adopt_checkout "${configured_source}" "${jugoo_dir}" "${data_home}"
+    configured_source="${jugoo_dir}"
+    mkdir -p "$(dirname "${jugoo_source_file}")"
+    printf '%s\n' "${jugoo_dir}" >"${jugoo_source_file}"
+    jugoo_moved=1
+    JUGOO_CHANGED=1
+  fi
+
+  # ~/.config/jugoo is the user's own checkout: merge GitHub into it. The copy
+  # AidyCOS deploys carries a marker and is replaced further below instead.
+  if [[ -z "${source_dir}" ]] && jugoo_same_path "${configured_source}" "${jugoo_dir}" \
+    && jugoo_is_user_checkout "${jugoo_dir}"; then
+    configured_source="${jugoo_dir}"
+    local upstream_ref="refs/remotes/aidycos-update/${jugoo_ref}"
+    # A checkout that cannot take GitHub's Jugoo on its own (local edits or
+    # merge conflicts) is left exactly as it is and the rest of the profile
+    # still applies. Returning 1 here used to abort the whole update under
+    # set -e: the marker was never written, so Super+Shift+U offered the same
+    # update again and again and the profile stayed half applied.
+    if git -C "${configured_source}" fetch --quiet \
+      https://github.com/aidycsolutions-ctrl/jugoo.git \
+      "refs/heads/${jugoo_ref}:${upstream_ref}"; then
+      if ! git -C "${configured_source}" merge-base --is-ancestor "${upstream_ref}" HEAD; then
+        local upstream_sha pending_reason=""
+        upstream_sha="$(git -C "${configured_source}" rev-parse "${upstream_ref}")"
+        if [[ -n "$(git -C "${configured_source}" status --porcelain)" ]]; then
+          pending_reason="cambios-locales"
+          echo "Aviso: el checkout activo de Jugoo (${configured_source}) tiene cambios sin guardar;" >&2
+          echo "no se mezcla Jugoo de GitHub (${upstream_sha:0:8}). El resto del perfil sigue." >&2
+        elif ! git -C "${configured_source}" merge-tree --write-tree --name-only \
+          --no-messages HEAD "${upstream_ref}" >/dev/null 2>&1; then
+          pending_reason="conflictos"
+          echo "Aviso: Jugoo de GitHub (${upstream_sha:0:8}) choca con la integración local en ${configured_source}." >&2
+          echo "No se toca el checkout; fusiónalo a mano (scripts/sync-carlos-upstream.sh --log). El resto del perfil sigue." >&2
+        elif ! git -C "${configured_source}" merge --no-edit "${upstream_ref}"; then
+          git -C "${configured_source}" merge --abort >/dev/null 2>&1 || true
+          pending_reason="conflictos"
+          echo "Aviso: no se pudo fusionar Jugoo de GitHub (${upstream_sha:0:8}); el checkout quedó como estaba." >&2
+        fi
+        if [[ -n "${pending_reason}" ]]; then
+          mkdir -p "$(dirname "${jugoo_pending_file}")"
+          printf '%s %s %s\n' "${upstream_sha}" "${pending_reason}" "${configured_source}" \
+            >"${jugoo_pending_file}"
         fi
       fi
-      source_dir="${configured_source}"
-      jugoo_dir="${source_dir}"
-      skip_jugoo_fetch=1
     fi
+    source_dir="${jugoo_dir}"
+    skip_jugoo_fetch=1
   fi
 
   # Same upstream commit and same overlay: do not clone, deploy, or reinstall.
@@ -546,7 +599,8 @@ install_jugoo() {
     )" || true
     if [[ -n "${remote_sha}" && -n "${overlay_hash}" ]]; then
       jugoo_stamp="${remote_sha} ${overlay_hash}"
-      if [[ -f "${jugoo_dir}/shell/__main__.py" && -f "${jugoo_stamp_file}" \
+      if [[ -f "${jugoo_dir}/shell/__main__.py" && -f "${jugoo_dir}/${JUGOO_MARKER}" \
+         && -f "${jugoo_stamp_file}" \
          && "$(cat "${jugoo_stamp_file}")" == "${jugoo_stamp}" ]]; then
         skip_jugoo_fetch=1
       fi
@@ -566,7 +620,6 @@ install_jugoo() {
     if [[ ! -e "${source_dir}/.git" || ! -f "${source_dir}/shell/__main__.py" ]] \
       || ! git -C "${source_dir}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       echo "El checkout configurado de Jugoo no está disponible o no es válido: ${source_dir}" >&2
-      echo "AidyCOS conserva ~/.config/jugoo y no la usará como reemplazo." >&2
       return 1
     fi
     source_dir="$(cd "${source_dir}" && pwd -P)"
@@ -585,8 +638,8 @@ install_jugoo() {
 
   # El fork aidycsolutions-ctrl/jugoo ya trae integrado lo de AidyCOS (antes lo
   # aplicaba packaging/jugoo-overlay/install.py en cada actualización).
-  sudo install -d -m 0755 /opt/aidyc
-  sudo python3 "${ROOT}/scripts/deploy-jugoo.py" "${jugoo_source}" "${jugoo_dir}"
+  python3 "${ROOT}/scripts/deploy-jugoo.py" --legacy "${JUGOO_LEGACY_DIR}" \
+    "${jugoo_source}" "${jugoo_dir}"
   JUGOO_CHANGED=1
   trap - RETURN
   rm -rf "${staging_dir}"
@@ -594,7 +647,7 @@ install_jugoo() {
 
   jugoo_dir="$(cd "${jugoo_dir}" && pwd -P)"
   mkdir -p "${config_home}/aidycos"
-  printf '%s\n' "${jugoo_dir}" >"${config_home}/aidycos/jugoo-source"
+  printf '%s\n' "${jugoo_dir}" >"${jugoo_source_file}"
 
   # Dependencias de Jugoo y de los binds de hyprConfig con el instalador de
   # Jugoo, sin preguntas y sin tocar ~/.config/hypr (eso lo hace
@@ -611,7 +664,7 @@ install_jugoo() {
     else
       local -a jugoo_pkgs=()
       local jugoo_line jugoo_word jugoo_missing=""
-      # "$ sudo apt-get install -y pkg…" lines of the dry run (colors stripped).
+      # Install lines of the dry run ("$ sudo apt-get …"), colors stripped.
       while IFS= read -r jugoo_line; do
         for jugoo_word in ${jugoo_line#*apt-get install}; do
           [[ "${jugoo_word}" == -* ]] || jugoo_pkgs+=("${jugoo_word}")
@@ -637,17 +690,25 @@ install_jugoo() {
     fi
     if [[ -n "${deps_reason}" ]]; then
       echo "Dependencias de Jugoo y Hyprland (instalar.sh; ${deps_reason})…"
-      if bash "${jugoo_dir}/instalar.sh" --si --opcionales --sin-hypr </dev/null; then
+      local shims
+      shims="$(mktemp -d)"
+      aidycos_shims "${shims}"
+      if PATH="${shims}:${PATH}" bash "${jugoo_dir}/instalar.sh" --si --opcionales --sin-hypr </dev/null; then
         mkdir -p "$(dirname "${deps_stamp_file}")"
         printf '%s\n' "${deps_stamp}" >"${deps_stamp_file}"
       else
         echo "Aviso: instalar.sh de Jugoo no pudo instalar todas las dependencias." >&2
       fi
+      rm -rf "${shims}"
     else
       echo "Dependencias de Jugoo y Hyprland ya instaladas; se omite instalar.sh."
       mkdir -p "$(dirname "${deps_stamp_file}")"
       printf '%s\n' "${deps_stamp}" >"${deps_stamp_file}"
     fi
+  fi
+
+  if ! aidycos_reparar_barra; then
+    echo "Aviso: a la barra de Jugoo le faltan dependencias; puede no aparecer." >&2
   fi
 
   # Parche de iconos AidyC/AidyChat en Jugoo sin tocar /opt si el overlay ya lo trajo.
@@ -667,21 +728,15 @@ install_jugoo() {
     install -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/widgets/aplicaciones/launcher.py" \
       "${HOME}/.local/share/aidycos/patches/launcher.py"
   fi
-  # jugoo_dir puede ser un checkout del usuario (jugoo-source): ahí no se usa
-  # sudo, para no dejar archivos de root ni ensuciar el árbol de git.
+  # ~/.config/jugoo es del usuario: nunca con sudo, o quedarían archivos de root.
   local overlay_file
   for overlay_file in bar_icons.py user_icon_paths.py; do
     if cmp -s "${ROOT}/packaging/jugoo-overlay/shell/${overlay_file}" \
       "${jugoo_dir}/shell/${overlay_file}"; then
       continue
     fi
-    if [[ -w "${jugoo_dir}/shell" ]]; then
-      install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/${overlay_file}" \
-        "${jugoo_dir}/shell/${overlay_file}"
-    else
-      sudo install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/${overlay_file}" \
-        "${jugoo_dir}/shell/${overlay_file}"
-    fi
+    install -D -m 0644 "${ROOT}/packaging/jugoo-overlay/shell/${overlay_file}" \
+      "${jugoo_dir}/shell/${overlay_file}"
   done
   if [[ -f "${ROOT}/packaging/jugoo-overlay/patches/jugoo_aidycos_boot.py" ]]; then
     install -m 0644 "${ROOT}/packaging/jugoo-overlay/patches/jugoo_aidycos_boot.py" \
@@ -737,15 +792,11 @@ install_jugoo() {
       sudo rm -f "${HOME}/.local/bin/jugoo"
     fi
   fi
-  if [[ "${skip_jugoo_fetch}" != 1 ]]; then
-    # install -d does not loosen an existing /opt/aidyc (often 0700 from the
-    # POS install). copytree also keeps a private clone mode, then root owns it.
-    if [[ -d /opt/aidyc ]]; then
-      sudo chmod a+rx /opt/aidyc
-    fi
-    if [[ -d "${jugoo_dir}" ]]; then
-      sudo chmod -R a+rX "${jugoo_dir}"
-    fi
+  # The other apps still live there; the POS install often leaves it 0700.
+  if [[ -d /opt/aidyc ]]; then
+    sudo chmod a+rx /opt/aidyc
+  fi
+  if [[ "${skip_jugoo_fetch}" != 1 || "${jugoo_moved}" == 1 ]]; then
     (cd "${jugoo_dir}" && python3 -m shell --install)
     if [[ -n "${jugoo_stamp}" ]]; then
       install -D -m 0644 /dev/null "${jugoo_stamp_file}"
@@ -803,14 +854,15 @@ unset _jugoo_patches_before
 # No es esencial para el escritorio: sin red, el perfil sigue y se avisa.
 sudo install -m 0755 "${ROOT}/scripts/aidycos-voice-setup" /usr/local/bin/aidycos-voice-setup
 sudo install -m 0755 "${ROOT}/scripts/aidycos-voz-aprender" /usr/local/bin/aidycos-voz-aprender
-if ! "${ROOT}/scripts/aidycos-voice-setup"; then
+# En una actualización ya lo intentó la etapa de descarga.
+if [[ -z "${AIDYCOS_PREPARADO:-}" ]] && ! "${ROOT}/scripts/aidycos-voice-setup"; then
   echo "Aviso: la voz (Super+I) no quedó lista; ejecuta aidycos-voice-setup con internet." >&2
 fi
 
 # Separate AidyC updater: the dock icon opens an installed copy, so updates
 # need an explicit launcher that checks GitHub and compares Debian versions.
 sudo install -m 0755 "${ROOT}/scripts/aidyc-update" /usr/local/bin/aidyc-update
-# The Jugoo fork in /opt/aidyc/jugoo no longer carries the helper; ship our own.
+# The Jugoo fork no longer carries the helper; ship our own.
 sudo install -D -m 0644 \
   "${ROOT}/packaging/jugoo-overlay/shell/servicios/aplicaciones/aidyc_install.py" \
   /usr/local/libexec/aidycos/aidyc_install.py
@@ -834,14 +886,19 @@ install_xprinter_cash_drawer() {
   fi
   if [[ ! -f "${udev_file}" ]] || ! grep -qxF "${rule}" "${udev_file}"; then
     printf '%s\n' "${rule}" | sudo tee "${udev_file}" >/dev/null
-  fi
-  if ! sudo udevadm control --reload-rules || ! sudo udevadm trigger; then
-    echo "Aviso: no se pudieron recargar las reglas udev de la Xprinter." >&2
+    # Only this printer, and only when the rule is new: a bare "udevadm trigger"
+    # replayed every device of the PC on each update.
+    if ! sudo udevadm control --reload-rules \
+      || ! sudo udevadm trigger --action=add --subsystem-match=usb \
+        --attr-match=idVendor=0483 --attr-match=idProduct=070b; then
+      echo "Aviso: no se pudieron recargar las reglas udev de la Xprinter." >&2
+    fi
   fi
   if getent group lp >/dev/null 2>&1; then
     if ! id -nG "${pos_user}" 2>/dev/null | tr ' ' '\n' | grep -qx lp; then
       sudo usermod -aG lp "${pos_user}"
       echo "Usuario ${pos_user} añadido al grupo lp (cierra sesión para escribir /dev/usb/lp0)."
+      aidycos_pide sesion "permiso para el cajón de dinero"
     fi
   else
     echo "Aviso: el grupo lp no existe; el cajón no podrá abrirse sin permisos." >&2
@@ -902,6 +959,7 @@ if getent group lpadmin >/dev/null 2>&1; then
   else
     sudo usermod -aG lpadmin "${USER}"
     echo "Usuario ${USER} añadido al grupo lpadmin (cierra sesión para aplicarlo)."
+    aidycos_pide sesion "permiso para administrar impresoras"
   fi
 fi
 # Seed + apply the shared printer catalog so other AidyCOS PCs get queues
@@ -982,10 +1040,14 @@ if ! command -v swaybg >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends swaybg
 fi
 if command -v flatpak >/dev/null 2>&1; then
-  sudo flatpak remote-add --if-not-exists flathub \
-    https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
-  flatpak --user remote-add --if-not-exists flathub \
-    https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+  if ! flatpak --system remotes --columns=name 2>/dev/null | grep -qx flathub; then
+    sudo flatpak remote-add --if-not-exists flathub \
+      https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+  fi
+  if ! flatpak --user remotes --columns=name 2>/dev/null | grep -qx flathub; then
+    flatpak --user remote-add --if-not-exists flathub \
+      https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+  fi
 fi
 # Seed wallpaper/icons after .desktop helpers exist (OnlyOffice, Synaptic, AidyChat).
 python3 "${ROOT}/scripts/seed-desktop-defaults.py" || true
@@ -1038,6 +1100,7 @@ if getent group bluetooth >/dev/null 2>&1; then
   if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx bluetooth; then
     sudo usermod -aG bluetooth "${USER}" || true
     echo "Usuario ${USER} añadido al grupo bluetooth (hace falta cerrar sesión)."
+    aidycos_pide sesion "permiso para Bluetooth"
   fi
 fi
 
@@ -1071,6 +1134,7 @@ if getent group plugdev >/dev/null 2>&1; then
   if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx plugdev; then
     sudo usermod -aG plugdev "${USER}" || true
     echo "Se añadió ${USER} al grupo plugdev (hace falta cerrar sesión para USB)."
+    aidycos_pide sesion "permiso para memorias USB"
   fi
 fi
 sudo systemctl enable --now udisks2.service >/dev/null 2>&1 || true
@@ -1497,6 +1561,7 @@ if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 
    && ! hyprctl eval 'return 1' 2>/dev/null | grep -q '^ok'; then
   HYPR_SESSION_PENDING=1
   echo "La nueva configuración de Hyprland se aplicará al cerrar sesión y volver a entrar."
+  aidycos_pide sesion "nueva configuración de Hyprland"
 fi
 export HYPR_SESSION_PENDING
 
@@ -1558,6 +1623,21 @@ reload_hypr_windows() {
     hyprctl reload >/dev/null 2>&1 || true
   fi
   # exec-once does not re-run on reload; start the daemon if Hyprland is up.
+  # Hyprland launches it, as at login: started from here it would keep the low
+  # priority of the update, and Alt+Tab would lag until the next session.
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    python3 - "${HYPR_DIR}/scripts" <<'PY' >/dev/null 2>&1 || true
+import shlex, sys
+sys.path.insert(0, sys.argv[1])
+import ventanas
+ventanas.dispatch("exec python3 " + shlex.quote(sys.argv[1] + "/ventanas.py") + " daemon")
+PY
+    local _try
+    for _try in {1..20}; do
+      if [[ -s "${pidfile}" ]]; then break; fi
+      sleep 0.2
+    done
+  fi
   if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     if ! kill -0 "$(tr -d '[:space:]' 2>/dev/null <"${pidfile}" || true)" 2>/dev/null; then
       # Drop inherited fds (the updater flock) so this daemon cannot pin the lock.
@@ -1602,6 +1682,8 @@ restart_jugoo_shell() {
   fi
 }
 restart_jugoo_shell
+# After the restart: the old bar imports modules from its folder until it exits.
+jugoo_remove_legacy "${CONFIG_HOME}/jugoo"
 
 # Quiet boot splash: GRUB logo + Plymouth. Absolute /usr/sbin paths matter on
 # Debian user PATH (update-grub is not in /usr/bin).
@@ -1728,6 +1810,9 @@ with open(tmp, "w", encoding="utf-8") as handle:
 os.replace(tmp, path)
 PY
 }
+if [[ -e /run/reboot-required || ! -d "/lib/modules/$(uname -r)" ]]; then
+  aidycos_pide reiniciar "el sistema tiene un núcleo o librerías nuevas"
+fi
 record_installed_version || echo "Aviso: no se pudo registrar la versión instalada de AidyCOS." >&2
 
 if [[ "${PROFILE_REFRESH}" == 1 ]]; then

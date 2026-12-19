@@ -65,6 +65,9 @@ OPTIONAL_MODULES = {
     "config/local_variables.lua": "-- Variables de este equipo (navegador, modo del monitor…). Fuera de git.\n",
     "config/local.lua": "-- Ajustes propios de este equipo (teclado, dispositivos…). Fuera de git.\n",
     "config/jugoo_atajos.lua": "-- Atajos personalizados: lo reescribe Jugoo (Configuración → Atajos).\n",
+    "config/jugoo_monitores.lua": "-- Resolución por monitor: lo reescribe Jugoo (Configuración → Pantalla y bloqueo).\n",
+    # hyprland.lua llama a su apply(); Jugoo lo reescribe al arrancar.
+    "config/jugoo_theme_generated.lua": "-- Tema: lo reescribe Jugoo al arrancar.\nreturn { apply = function() end }\n",
 }
 
 # Tracked files Jugoo rewrites for this machine (lock command, timeouts): their
@@ -161,6 +164,30 @@ def saved_layout() -> tuple[str, str]:
 
 
 # --------------------------------------------------------------- checkout
+
+
+def materialize_symlink() -> None:
+    """~/.config/hypr must be a real folder: copy what a link points to.
+
+    The target (a development checkout, an old AidyCOS folder) is left alone, so
+    updates no longer write there.
+    """
+    if not HYPR_DIR.is_symlink():
+        return
+    target = HYPR_DIR.resolve()
+    log(f"{HYPR_DIR} era un enlace a {target}: se copia a una carpeta propia")
+    if DRY_RUN:
+        return
+    if not target.is_dir():
+        HYPR_DIR.unlink()
+        return
+    # A linked worktree keeps .git as a file; two folders cannot share it.
+    worktree = (target / ".git").is_file()
+    staging = HYPR_DIR.with_name(f"hypr.aidycos-staging-{stamp()}")
+    shutil.copytree(target, staging, symlinks=True,
+                    ignore=shutil.ignore_patterns(".git") if worktree else None)
+    HYPR_DIR.unlink()
+    staging.rename(HYPR_DIR)
 
 
 def adopt_checkout() -> None:
@@ -313,6 +340,7 @@ def main(argv: list[str]) -> int:
         print("hypr: falta git", file=sys.stderr)
         return 1
     try:
+        materialize_symlink()
         if is_hyprconfig_checkout():
             update_checkout()
         else:

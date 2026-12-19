@@ -15,11 +15,14 @@ JUGOO_PENDING="${DATA_HOME}/aidycos/jugoo-pendiente"
 # Last GitHub answer, read by Configuración to say whether this PC is current.
 UPDATE_STATE="${DATA_HOME}/aidycos/update-state.json"
 JUGOO_SOURCE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
-JUGOO_SOURCE="${AIDYCOS_JUGOO_SOURCE:-}"
-if [[ -z "${JUGOO_SOURCE}" && -r "${JUGOO_SOURCE_FILE}" ]]; then
+JUGOO_SOURCE=""
+if [[ -r "${JUGOO_SOURCE_FILE}" ]]; then
   IFS= read -r JUGOO_SOURCE <"${JUGOO_SOURCE_FILE}" || true
 fi
-JUGOO_SOURCE="${JUGOO_SOURCE:-/opt/aidyc/jugoo}"
+JUGOO_SOURCE="${JUGOO_SOURCE:-${XDG_CONFIG_HOME:-${HOME}/.config}/jugoo}"
+# Inherited when the bar opens this updater: it is the running path, not a
+# source chosen for the installer.
+unset AIDYCOS_JUGOO_SOURCE
 LOCK="${DATA_HOME}/aidycos/update-check.lock"
 ACTION="${1:---check}"
 
@@ -323,10 +326,10 @@ if [[ "${aidycos_changed}" == 1 ]]; then
 else
   message="Hay una actualización de la barra Jugoo disponible (${jugoo_latest:0:8})."
 fi
-message+=$'\n\n'"¿Quieres descargarla y aplicar el perfil ahora?"
+message+=$'\n\n'"¿Quieres descargarla y aplicarla ahora?"
 accept=0
 answered=0
-prompt="${message}"$'\n\n'"Solo se pedirá la contraseña; la descarga y la instalación siguen en segundo plano."
+prompt="${message}"$'\n\n'"Se pide la contraseña una vez. Primero se descarga todo en segundo plano y después se aplica de una sola vez."
 if gui_available; then
   status=0
   ask_update "${prompt}" || status=$?
@@ -402,6 +405,10 @@ LATEST_SUBJECT=$(printf '%q' "${subject}")
 JUGOO_PENDING=$(printf '%q' "${JUGOO_PENDING}")
 MARKER=$(printf '%q' "${MARKER}")
 WORKDIR=$(printf '%q' "${apply_dir}")
+# En disco: /tmp es memoria RAM en Debian 13 y hay equipos con 2,5 GB.
+CACHE="\${XDG_CACHE_HOME:-\${HOME}/.cache}/aidycos/actualizacion"
+PIDE="\${XDG_DATA_HOME:-\${HOME}/.local/share}/aidycos/update-pide"
+INSTALLER=""
 LOCK=$(printf '%q' "${LOCK}")
 LOG=$(printf '%q' "${log_file}")
 ASKPASS=$(printf '%q' "${askpass}")
@@ -411,24 +418,41 @@ GUI_APPLY=$(printf '%q' "${gui_apply}")
 REAL_SUDO=$(printf '%q' "${real_sudo}")
 
 refresh_pid=""
-# Círculo de descargas de Jugoo: la actualización ocupa su parte mientras
-# dure (sin porcentaje propio; las descargas de apt llevan el suyo).
+# Círculo de descargas de Jugoo: una parte con porcentaje mientras descarga y
+# otra, sin porcentaje, mientras aplica.
 PROGRESO_DIR="\${XDG_RUNTIME_DIR:-/run/user/\$(id -u)}/jugoo/progreso"
-PROGRESO_FILE="\${PROGRESO_DIR}/aidycos-update.json"
-progreso_inicio() {
+PROGRESO_DESCARGA="\${PROGRESO_DIR}/aidycos-descarga.json"
+PROGRESO_APLICAR="\${PROGRESO_DIR}/aidycos-aplicar.json"
+progreso() {
   mkdir -p "\${PROGRESO_DIR}" 2>/dev/null || return 0
-  printf '{"titulo":"AidyCOS","progreso":null}\\n' >"\${PROGRESO_FILE}.tmp" 2>/dev/null \\
-    && mv -f "\${PROGRESO_FILE}.tmp" "\${PROGRESO_FILE}" 2>/dev/null || true
+  printf '{"titulo":"%s","progreso":%s}\\n' "\$2" "\$3" >"\$1.tmp" 2>/dev/null \\
+    && mv -f "\$1.tmp" "\$1" 2>/dev/null || true
 }
 progreso_fin() {
-  rm -f "\${PROGRESO_FILE}" "\${PROGRESO_FILE}.tmp" 2>/dev/null || true
+  rm -f "\${PROGRESO_DESCARGA}" "\${PROGRESO_DESCARGA}.tmp" \\
+    "\${PROGRESO_APLICAR}" "\${PROGRESO_APLICAR}.tmp" 2>/dev/null || true
+}
+avisar() {
+  echo "\$1"
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -a AidyCOS "AidyCOS" "\$1" || true
+  fi
+}
+parar_sudo() {
+  if [[ -n "\${refresh_pid}" ]]; then
+    kill "\${refresh_pid}" 2>/dev/null || true
+    wait "\${refresh_pid}" 2>/dev/null || true
+    refresh_pid=""
+  fi
+  rm -f "\${PASSFILE}"
 }
 cleanup() {
   progreso_fin
   cd "\${HOME:-/}" 2>/dev/null || cd / || true
-  if [[ -n "\${refresh_pid}" ]]; then
-    kill "\${refresh_pid}" 2>/dev/null || true
-    wait "\${refresh_pid}" 2>/dev/null || true
+  parar_sudo
+  # Solo lo que extrajo este proceso: otra actualización puede estar en curso.
+  if [[ -n "\${INSTALLER}" ]]; then
+    rm -rf "\${CACHE}/codigo"
   fi
   rm -rf "\${WORKDIR}"
 }
@@ -457,38 +481,79 @@ if ! acquire_update_lock; then
   exit 0
 fi
 
-run_update() {
-  progreso_inicio
-  echo "Actualización de AidyCOS"
+# Etapa 1: descargar todo, con la prioridad más baja. No cambia nada del equipo.
+descargar() {
+  local archive="\${CACHE}/aidycos-\${LATEST}.tar.gz"
+  progreso "\${PROGRESO_DESCARGA}" "Descargando AidyCOS" 0.05
   echo "Descargando revisión \${LATEST:0:8}…"
-  local archive source_dir installer
-  archive="\${WORKDIR}/aidycos.tar.gz"
-  # Slow links took >180 s for the ~5 MB archive and every try was cut off.
-  # Give up only when the transfer stalls, not after a fixed time.
-  curl --fail --show-error --location \
-    --connect-timeout 20 --max-time 1800 --speed-limit 1024 --speed-time 60 \
-    --retry 3 --retry-delay 5 \
-    "https://codeload.github.com/\${REPO}/tar.gz/\${LATEST}" -o "\${archive}" || return 1
-  echo "Descarga terminada. Preparando instalador…"
-  tar -xzf "\${archive}" -C "\${WORKDIR}" || return 1
-  source_dir="\$(find "\${WORKDIR}" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-  installer="\${source_dir}/scripts/install-debian-profile.sh"
-  # codeload.github.com drops the executable bit, so -x reports a false miss.
-  if [[ ! -f "\${installer}" ]]; then
-    installer="\$(find "\${WORKDIR}" -path '*/scripts/install-debian-profile.sh' -type f -print -quit)"
+  mkdir -p "\${CACHE}" || return 1
+  if ! gzip -t "\${archive}" 2>/dev/null; then
+    rm -f "\${CACHE}"/aidycos-*.tar.gz*
+    # Slow links took >180 s for the ~5 MB archive and every try was cut off.
+    # Give up only when the transfer stalls, not after a fixed time.
+    nice -n 19 curl --fail --silent --show-error --location \\
+      --connect-timeout 20 --max-time 1800 --speed-limit 1024 --speed-time 60 \\
+      --retry 3 --retry-delay 5 \\
+      "https://codeload.github.com/\${REPO}/tar.gz/\${LATEST}" -o "\${archive}.part" || return 1
+    gzip -t "\${archive}.part" || return 1
+    mv -f "\${archive}.part" "\${archive}" || return 1
   fi
-  if [[ ! -f "\${installer}" ]]; then
+  rm -rf "\${CACHE}/codigo"
+  mkdir -p "\${CACHE}/codigo" || return 1
+  nice -n 19 tar -xzf "\${archive}" -C "\${CACHE}/codigo" || return 1
+  # codeload.github.com drops the executable bit, so -x reports a false miss.
+  INSTALLER="\$(find "\${CACHE}/codigo" -path '*/scripts/install-debian-profile.sh' -type f -print -quit)"
+  if [[ ! -f "\${INSTALLER}" ]]; then
     echo "La revisión descargada no contiene el instalador del perfil." >&2
     return 1
   fi
-  chmod +x "\${installer}" 2>/dev/null || true
-  echo "Aplicando el perfil…"
-  AIDYCOS_UPDATE_COMMIT="\${LATEST}" AIDYCOS_UPDATE_DATE="\${LATEST_DATE}" \
-    AIDYCOS_UPDATE_SUBJECT="\${LATEST_SUBJECT}" \
-    bash "\${installer}" --no-reboot || return 1
+  AIDYCOS_PROGRESO_FILE="\${PROGRESO_DESCARGA}" \\
+    nice -n 19 bash "\${INSTALLER}" --preparar || return 1
+  rm -f "\${PROGRESO_DESCARGA}"
+}
+
+# Etapa 2: aplicar de una vez lo que ya está en el equipo.
+aplicar() {
+  progreso "\${PROGRESO_APLICAR}" "Aplicando AidyCOS" null
+  AIDYCOS_PREPARADO="\${CACHE}" \\
+    AIDYCOS_UPDATE_COMMIT="\${LATEST}" AIDYCOS_UPDATE_DATE="\${LATEST_DATE}" \\
+    AIDYCOS_UPDATE_SUBJECT="\${LATEST_SUBJECT}" \\
+    bash "\${INSTALLER}" --no-reboot || return 1
   mkdir -p "\$(dirname "\${MARKER}")"
   printf '%s\\n' "\${LATEST}" >"\${MARKER}"
+  rm -rf "\${CACHE}/wheel" "\${CACHE}/listo" "\${CACHE}"/aidycos-*.tar.gz*
+  progreso_fin
   echo "AidyCOS quedó actualizado."
+}
+
+motivos() {
+  awk -F '\\t' -v nivel="\$1" '\$1 == nivel && !visto[\$2]++ { texto = texto (texto ? ", " : "") \$2 } END { print texto }' \\
+    "\${PIDE}" 2>/dev/null || true
+}
+
+terminar() {
+  local reiniciar sesion extra=""
+  reiniciar="\$(motivos reiniciar)"
+  sesion="\$(motivos sesion)"
+  if [[ -s "\${JUGOO_PENDING}" ]]; then
+    extra=" Jugoo no se tocó: tu checkout tiene cambios o conflictos con GitHub (ver update.log)."
+  fi
+  # Ya no queda nada en curso: la pregunta no debe retener la contraseña ni
+  # bloquear otra actualización.
+  parar_sudo
+  exec 9>&-
+  if [[ -n "\${reiniciar}" ]]; then
+    avisar "Actualización lista. Hace falta reiniciar el equipo: \${reiniciar}.\${extra}"
+    if [[ "\${GUI_APPLY}" == 1 ]] && zenity --question --default-cancel --title="AidyCOS" --width=440 \\
+      --ok-label="Reiniciar ahora" --cancel-label="Más tarde" \\
+      --text="La actualización terminó y hace falta reiniciar el equipo (\${reiniciar})."\$'\n\n'"Guarda tu trabajo antes de reiniciar."; then
+      systemctl reboot
+    fi
+  elif [[ -n "\${sesion}" ]]; then
+    avisar "Actualización lista. Cierra sesión y vuelve a entrar para terminar: \${sesion}.\${extra}"
+  else
+    avisar "Actualización lista. No hace falta reiniciar.\${extra}"
+  fi
 }
 
 if [[ "\${GUI_APPLY}" == 1 ]]; then
@@ -536,22 +601,24 @@ if [[ "\${GUI_APPLY}" == 1 ]]; then
   ( while true; do sleep 60; "\${REAL_SUDO}" -n -v 2>/dev/null || exit 0; done ) &
   refresh_pid=\$!
   : >"\${LOG}"
-  if ! run_update >>"\${LOG}" 2>&1; then
-    report_failure "No se pudo actualizar AidyCOS."
+  avisar "Descargando la actualización en segundo plano. Puedes seguir trabajando."
+  if ! descargar >>"\${LOG}" 2>&1; then
+    report_failure "No se pudo descargar la actualización. No se cambió nada en el equipo."
     exit 1
   fi
-  if command -v notify-send >/dev/null 2>&1; then
-    finished="La actualización terminó. Si algún atajo no cambia, cierra sesión una vez."
-    if [[ -s "\${JUGOO_PENDING}" ]]; then
-      finished+=" Jugoo no se tocó: tu checkout tiene cambios o conflictos con GitHub (ver update.log)."
-    fi
-    notify-send -a AidyCOS "AidyCOS" "\${finished}" || true
+  avisar "Todo descargado. Aplicando la actualización…"
+  if ! aplicar >>"\${LOG}" 2>&1; then
+    report_failure "No se pudo terminar de aplicar la actualización de AidyCOS."
+    exit 1
   fi
+  terminar
   exit 0
 fi
 
-run_update
-echo "Atajos y Alt+Tab se recargan en caliente; si algo de la sesión no cambia, cierra sesión una vez."
+descargar
+echo "Todo descargado. Aplicando…"
+aplicar
+terminar
 EOF
 chmod 700 "${apply_script}"
 # The apply script is a new shell, so copy the lock helpers in before it runs.

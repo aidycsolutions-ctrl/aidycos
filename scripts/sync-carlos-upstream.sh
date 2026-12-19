@@ -4,7 +4,7 @@
 #
 # Es de solo lectura para tus configuraciones: solo actualiza las referencias
 # remotas refs/remotes/upstream/* de cada checkout. No cambia de rama, no
-# fusiona, no toca archivos de trabajo ni ~/.config/hypr ni /opt/aidyc/jugoo.
+# fusiona, no toca archivos de trabajo ni ~/.config/hypr ni ~/.config/jugoo.
 #
 # Uso:
 #   scripts/sync-carlos-upstream.sh            # resumen de ambos repos

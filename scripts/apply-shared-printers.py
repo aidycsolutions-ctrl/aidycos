@@ -10,6 +10,7 @@ Used by the Debian profile installer and can be run by hand:
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -26,7 +27,8 @@ def _load_service():
         / "service.py"
     )
     # Prefer the live Jugoo copy when the overlay is already deployed.
-    live = Path("/opt/aidyc/jugoo/shell/servicios/impresoras/service.py")
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    live = config / "jugoo/shell/servicios/impresoras/service.py"
     if live.is_file():
         service_path = live
     spec = importlib.util.spec_from_file_location("aidycos_printers_service", service_path)
