@@ -22,7 +22,17 @@ if [[ ! -x "${VENV_DIR}/bin/python" ]] || ! "${VENV_DIR}/bin/python" -m pip --ve
   fi
 fi
 
-"${VENV_DIR}/bin/python" -m pip install --disable-pip-version-check "${ROOT}"
+wheel=""
+if [[ -n "${AIDYCOS_PREPARADO:-}" ]]; then
+  wheel="$(find "${AIDYCOS_PREPARADO}/wheel" -maxdepth 1 -name 'aidycos-*.whl' -print -quit 2>/dev/null || true)"
+fi
+if [[ -n "${wheel}" ]]; then
+  # Built by the download stage. Same version number every time: force it.
+  "${VENV_DIR}/bin/python" -m pip install --quiet --disable-pip-version-check \
+    --no-index --no-deps --force-reinstall "${wheel}"
+else
+  "${VENV_DIR}/bin/python" -m pip install --disable-pip-version-check "${ROOT}"
+fi
 mkdir -p "${BIN_DIR}"
 
 if [[ -e "${COMMAND_PATH}" || -L "${COMMAND_PATH}" ]]; then

@@ -344,7 +344,10 @@ class VoiceSetupScriptTest(unittest.TestCase):
     def test_profile_installs_and_uninstalls_voice_scripts(self) -> None:
         install = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
         uninstall = (ROOT / "scripts" / "uninstall-debian-profile.sh").read_text(encoding="utf-8")
-        self.assertIn('if ! "${ROOT}/scripts/aidycos-voice-setup"; then', install)
+        self.assertIn('! "${ROOT}/scripts/aidycos-voice-setup"; then', install)
+        # Updates download it in their first stage, before applying anything.
+        prepare = (ROOT / "scripts" / "preparar-actualizacion.sh").read_text(encoding="utf-8")
+        self.assertIn('"${ROOT}/scripts/aidycos-voice-setup"', prepare)
         for name in ("aidycos-voice-setup", "aidycos-voz-aprender"):
             self.assertTrue((ROOT / "scripts" / name).stat().st_mode & 0o111, name)
             self.assertIn(f"/usr/local/bin/{name}", install)

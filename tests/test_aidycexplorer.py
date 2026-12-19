@@ -217,8 +217,8 @@ class ExplorerFsTests(unittest.TestCase):
         self.assertIn("/usr/local/bin/aidycexplorer", uninstaller)
         self.assertIn("aidycexplorer.desktop", uninstaller)
         self.assertIn("clear_explorer_mime", uninstaller)
-        self.assertIn('if [[ ! -f "\\${installer}" ]]; then', updater)
-        self.assertNotIn('if [[ ! -x "\\${installer}" ]]; then', updater)
+        self.assertIn('if [[ ! -f "\\${INSTALLER}" ]]; then', updater)
+        self.assertNotIn('if [[ ! -x "\\${INSTALLER}" ]]; then', updater)
         self.assertEqual(icon.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
 

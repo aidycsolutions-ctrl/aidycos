@@ -5,11 +5,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DRY_RUN=0
 NO_REBOOT=0
+SOLO_PREPARAR=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --no-reboot) NO_REBOOT=1 ;;
-    -h|--help) echo "Uso: install-debian-profile.sh [--dry-run] [--no-reboot]"; exit 0 ;;
+    --preparar) SOLO_PREPARAR=1 ;;
+    -h|--help)
+      echo "Uso: install-debian-profile.sh [--dry-run] [--no-reboot] [--preparar]"
+      echo "  --preparar  descarga lo que necesita la actualización y no cambia nada"
+      exit 0 ;;
     *) echo "Opción desconocida: $arg" >&2; exit 2 ;;
   esac
 done
@@ -227,13 +232,14 @@ apt_install_missing() {
   fi
 }
 
+# On an update install only what is missing: `aidycos install --apply` asks APT
+# for the whole list and upgrades everything that has a newer version.
 desktop_packages_present() {
-  local line pkg
+  local line
   line="$("${HOME}/.local/bin/aidycos" plan aidyc-desktop 2>/dev/null | sed -n 's/^Paquetes: //p' | head -n1)"
   [[ -n "${line}" && "${line}" != "ninguno" ]] || return 1
-  for pkg in ${line}; do
-    pkg_installed "${pkg}" || return 1
-  done
+  # shellcheck disable=SC2086
+  apt_install_missing ${line}
 }
 
 # -f rebuilds every icon. On an update, refresh only if files are newer, and
@@ -276,6 +282,33 @@ if [[ -f /var/lib/aidycos/profile-installed ]]; then
   PROFILE_REFRESH=1
   echo "Actualizando AidyCOS: se omite lo que ya coincide."
 fi
+
+# shellcheck source=scripts/lib-actualizar.sh
+source "${ROOT}/scripts/lib-actualizar.sh"
+# Todo se descarga antes de tocar nada; si falla la red, el equipo queda igual.
+# aidycos-update ya lo hizo con --preparar; aquí se cubre al actualizador viejo.
+if [[ "${PROFILE_REFRESH}" == 1 || "${SOLO_PREPARAR}" == 1 ]]; then
+  if [[ "${SOLO_PREPARAR}" == 1 ]] || ! aidycos_preparado "${AIDYCOS_PREPARADO:-}" "${ROOT}"; then
+    AIDYCOS_PREPARADO="$(aidycos_cache_dir)"
+    if ! nice -n 19 ionice -c 3 bash "${ROOT}/scripts/preparar-actualizacion.sh" "${AIDYCOS_PREPARADO}"; then
+      echo "No se pudo descargar la actualización completa; no se cambió nada." >&2
+      exit 1
+    fi
+  fi
+  if [[ "${SOLO_PREPARAR}" == 1 ]]; then
+    exit 0
+  fi
+  export AIDYCOS_PREPARADO
+  aidycos_usar_copias "${AIDYCOS_PREPARADO}"
+  # El escritorio va primero: apt, g++ o initramfs no deben trabar el equipo.
+  renice -n 10 -p $$ >/dev/null 2>&1 || true
+  ionice -c 2 -n 7 -p $$ >/dev/null 2>&1 || true
+else
+  unset AIDYCOS_PREPARADO
+fi
+export AIDYCOS_PIDE_FILE="${XDG_DATA_HOME:-${HOME}/.local/share}/aidycos/update-pide"
+mkdir -p "$(dirname "${AIDYCOS_PIDE_FILE}")"
+: >"${AIDYCOS_PIDE_FILE}"
 
 sources_changed=0
 indexes_ready=0
@@ -533,9 +566,13 @@ install_jugoo() {
   # y sin tocar ~/.config/hypr (eso lo hace apply-hypr-config.py).
   if [[ -f "${jugoo_dir}/instalar.sh" ]]; then
     echo "Dependencias de Jugoo y Hyprland (instalar.sh)…"
-    if ! bash "${jugoo_dir}/instalar.sh" --si --opcionales --sin-hypr </dev/null; then
+    local shims
+    shims="$(mktemp -d)"
+    aidycos_shims "${shims}"
+    if ! PATH="${shims}:${PATH}" bash "${jugoo_dir}/instalar.sh" --si --opcionales --sin-hypr </dev/null; then
       echo "Aviso: instalar.sh de Jugoo no pudo instalar todas las dependencias." >&2
     fi
+    rm -rf "${shims}"
   fi
 
   # Parche de iconos AidyC/AidyChat en Jugoo sin tocar /opt si el overlay ya lo trajo.
@@ -681,7 +718,8 @@ unset _jugoo_patches_before
 # No es esencial para el escritorio: sin red, el perfil sigue y se avisa.
 sudo install -m 0755 "${ROOT}/scripts/aidycos-voice-setup" /usr/local/bin/aidycos-voice-setup
 sudo install -m 0755 "${ROOT}/scripts/aidycos-voz-aprender" /usr/local/bin/aidycos-voz-aprender
-if ! "${ROOT}/scripts/aidycos-voice-setup"; then
+# En una actualización ya lo intentó la etapa de descarga.
+if [[ -z "${AIDYCOS_PREPARADO:-}" ]] && ! "${ROOT}/scripts/aidycos-voice-setup"; then
   echo "Aviso: la voz (Super+I) no quedó lista; ejecuta aidycos-voice-setup con internet." >&2
 fi
 
@@ -712,14 +750,19 @@ install_xprinter_cash_drawer() {
   fi
   if [[ ! -f "${udev_file}" ]] || ! grep -qxF "${rule}" "${udev_file}"; then
     printf '%s\n' "${rule}" | sudo tee "${udev_file}" >/dev/null
-  fi
-  if ! sudo udevadm control --reload-rules || ! sudo udevadm trigger; then
-    echo "Aviso: no se pudieron recargar las reglas udev de la Xprinter." >&2
+    # Only this printer, and only when the rule is new: a bare "udevadm trigger"
+    # replayed every device of the PC on each update.
+    if ! sudo udevadm control --reload-rules \
+      || ! sudo udevadm trigger --action=add --subsystem-match=usb \
+        --attr-match=idVendor=0483 --attr-match=idProduct=070b; then
+      echo "Aviso: no se pudieron recargar las reglas udev de la Xprinter." >&2
+    fi
   fi
   if getent group lp >/dev/null 2>&1; then
     if ! id -nG "${pos_user}" 2>/dev/null | tr ' ' '\n' | grep -qx lp; then
       sudo usermod -aG lp "${pos_user}"
       echo "Usuario ${pos_user} añadido al grupo lp (cierra sesión para escribir /dev/usb/lp0)."
+      aidycos_pide sesion "permiso para el cajón de dinero"
     fi
   else
     echo "Aviso: el grupo lp no existe; el cajón no podrá abrirse sin permisos." >&2
@@ -780,6 +823,7 @@ if getent group lpadmin >/dev/null 2>&1; then
   else
     sudo usermod -aG lpadmin "${USER}"
     echo "Usuario ${USER} añadido al grupo lpadmin (cierra sesión para aplicarlo)."
+    aidycos_pide sesion "permiso para administrar impresoras"
   fi
 fi
 # Seed + apply the shared printer catalog so other AidyCOS PCs get queues
@@ -860,10 +904,14 @@ if ! command -v swaybg >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends swaybg
 fi
 if command -v flatpak >/dev/null 2>&1; then
-  sudo flatpak remote-add --if-not-exists flathub \
-    https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
-  flatpak --user remote-add --if-not-exists flathub \
-    https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+  if ! flatpak --system remotes --columns=name 2>/dev/null | grep -qx flathub; then
+    sudo flatpak remote-add --if-not-exists flathub \
+      https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+  fi
+  if ! flatpak --user remotes --columns=name 2>/dev/null | grep -qx flathub; then
+    flatpak --user remote-add --if-not-exists flathub \
+      https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+  fi
 fi
 # Seed wallpaper/icons after .desktop helpers exist (OnlyOffice, Synaptic, AidyChat).
 python3 "${ROOT}/scripts/seed-desktop-defaults.py" || true
@@ -916,6 +964,7 @@ if getent group bluetooth >/dev/null 2>&1; then
   if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx bluetooth; then
     sudo usermod -aG bluetooth "${USER}" || true
     echo "Usuario ${USER} añadido al grupo bluetooth (hace falta cerrar sesión)."
+    aidycos_pide sesion "permiso para Bluetooth"
   fi
 fi
 
@@ -949,6 +998,7 @@ if getent group plugdev >/dev/null 2>&1; then
   if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx plugdev; then
     sudo usermod -aG plugdev "${USER}" || true
     echo "Se añadió ${USER} al grupo plugdev (hace falta cerrar sesión para USB)."
+    aidycos_pide sesion "permiso para memorias USB"
   fi
 fi
 sudo systemctl enable --now udisks2.service >/dev/null 2>&1 || true
@@ -1375,6 +1425,7 @@ if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 
    && ! hyprctl eval 'return 1' 2>/dev/null | grep -q '^ok'; then
   HYPR_SESSION_PENDING=1
   echo "La nueva configuración de Hyprland se aplicará al cerrar sesión y volver a entrar."
+  aidycos_pide sesion "nueva configuración de Hyprland"
 fi
 export HYPR_SESSION_PENDING
 
@@ -1436,6 +1487,21 @@ reload_hypr_windows() {
     hyprctl reload >/dev/null 2>&1 || true
   fi
   # exec-once does not re-run on reload; start the daemon if Hyprland is up.
+  # Hyprland launches it, as at login: started from here it would keep the low
+  # priority of the update, and Alt+Tab would lag until the next session.
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    python3 - "${HYPR_DIR}/scripts" <<'PY' >/dev/null 2>&1 || true
+import shlex, sys
+sys.path.insert(0, sys.argv[1])
+import ventanas
+ventanas.dispatch("exec python3 " + shlex.quote(sys.argv[1] + "/ventanas.py") + " daemon")
+PY
+    local _try
+    for _try in {1..20}; do
+      if [[ -s "${pidfile}" ]]; then break; fi
+      sleep 0.2
+    done
+  fi
   if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     if ! kill -0 "$(tr -d '[:space:]' 2>/dev/null <"${pidfile}" || true)" 2>/dev/null; then
       # Drop inherited fds (the updater flock) so this daemon cannot pin the lock.
@@ -1608,6 +1674,9 @@ with open(tmp, "w", encoding="utf-8") as handle:
 os.replace(tmp, path)
 PY
 }
+if [[ -e /run/reboot-required || ! -d "/lib/modules/$(uname -r)" ]]; then
+  aidycos_pide reiniciar "el sistema tiene un núcleo o librerías nuevas"
+fi
 record_installed_version || echo "Aviso: no se pudo registrar la versión instalada de AidyCOS." >&2
 
 if [[ "${PROFILE_REFRESH}" == 1 ]]; then
