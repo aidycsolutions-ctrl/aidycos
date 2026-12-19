@@ -105,6 +105,15 @@ rm -f "$LOCK"
         self.assertIn("recovered", result.stdout)
         self.assertNotIn("blocked", result.stdout)
 
+    def test_terminal_update_releases_the_lock_before_applying(self) -> None:
+        # Holding fd 9 while running apply.sh inline made it see "another
+        # update" (this very process) and quit silently without updating.
+        text = UPDATER.read_text(encoding="utf-8")
+        start = text.index('if [[ "${gui_apply}" != 1 ]]; then')
+        block = text[start:text.index("fi\n", start)]
+        self.assertLess(block.index("exec 9>&-"), block.index('bash "${apply_script}"'))
+        self.assertIn("Ya hay una actualización de AidyCOS en curso", text)
+
     def test_installer_skips_repeated_apt_and_deploys(self) -> None:
         text = INSTALLER.read_text(encoding="utf-8")
         self.assertIn("PROFILE_REFRESH", text)

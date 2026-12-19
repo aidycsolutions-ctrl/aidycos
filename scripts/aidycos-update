@@ -475,6 +475,7 @@ report_failure() {
 
 cd "\${HOME:-/}" 2>/dev/null || cd / || true
 if ! acquire_update_lock; then
+  echo "Ya hay una actualización de AidyCOS en curso; espera a que termine."
   if command -v notify-send >/dev/null 2>&1; then
     notify-send -a AidyCOS "AidyCOS" "La actualización sigue en segundo plano. Avisa cuando termine." || true
   fi
@@ -639,6 +640,9 @@ if "lock_fd_cloexec()" not in text:
 PY
 
 if [[ "${gui_apply}" != 1 ]]; then
+  # The apply script takes the lock itself: holding it here made it think
+  # another update was running, and it quit without doing anything.
+  exec 9>&-
   bash "${apply_script}"
   exit 0
 fi
