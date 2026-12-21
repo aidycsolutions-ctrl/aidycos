@@ -68,18 +68,19 @@ class UpdateFastPathTests(unittest.TestCase):
         self.assertLess(text.index("self.hold()"), text.index("dialog.choose"))
         self.assertIn("Pulsa Enter para actualizar", text)
 
-    def test_finished_update_does_not_keep_the_lock(self) -> None:
+    def lock_helpers(self) -> str:
         text = UPDATER.read_text(encoding="utf-8")
-        self.assertIn("FD_CLOEXEC", text)
+        return text[text.index("# lock-helpers\n"):text.index("# end lock-helpers\n")]
+
+    def run_bash(self, body: str) -> subprocess.CompletedProcess:
+        script = "set -euo pipefail\n" + self.lock_helpers() + body
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+
+    def test_finished_update_does_not_keep_the_lock(self) -> None:
+        # A daemon started by an older updater still holds the old inode.
+        text = UPDATER.read_text(encoding="utf-8")
         self.assertIn("update_lock_is_live", text)
-        self.assertLess(text.index("lock_fd_cloexec 9"), text.index("flock -n 9"))
-        start = text.index("lock_fd_cloexec()")
-        end = text.index("# end lock-helpers\n")
-        helpers = text[start:end]
-        script = (
-            "set -euo pipefail\n"
-            + helpers
-            + """
+        result = self.run_bash("""
 LOCK="$(mktemp)"
 python3 - "$LOCK" <<'PY' &
 import fcntl, os, sys, time
@@ -88,30 +89,68 @@ fcntl.flock(fd, fcntl.LOCK_EX)
 time.sleep(30)
 PY
 holder=$!
-sleep 0.2
-if acquire_update_lock; then
-  echo recovered
-else
-  echo blocked
-fi
+sleep 0.3
+if acquire_update_lock; then echo recovered; else echo blocked; fi
 kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
 rm -f "$LOCK"
-"""
-        )
-        import subprocess
-        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+""")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("recovered", result.stdout)
-        self.assertNotIn("blocked", result.stdout)
+
+    def test_children_never_inherit_the_lock(self) -> None:
+        # bash cannot mark fd 9 CLOEXEC, so the bar and the window daemon kept
+        # the lock after an update. Now a holder process owns it.
+        result = self.run_bash("""
+LOCK="$(mktemp)"
+acquire_update_lock
+sleep 30 &
+child=$!
+other() { bash -c "$(declare -f lock_take); LOCK='$LOCK'; lock_take && echo free || echo busy"; }
+echo "held:$(other)"
+release_update_lock
+echo "released:$(other)"
+kill "$child"
+bash -c "$(declare -f lock_take); LOCK='$LOCK'; lock_take; echo \\$LOCK_HOLDER_PID" >"$LOCK.pid"
+sleep 1.2
+kill -0 "$(cat "$LOCK.pid")" 2>/dev/null && echo "orphan:alive" || echo "orphan:gone"
+rm -f "$LOCK" "$LOCK.pid"
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("held:busy", result.stdout)
+        self.assertIn("released:free", result.stdout)
+        self.assertIn("orphan:gone", result.stdout)
+
+    def test_question_does_not_hold_the_lock(self) -> None:
+        text = UPDATER.read_text(encoding="utf-8")
+        self.assertLess(text.index("\nrelease_update_lock\n"), text.index('ask_update "${prompt}"'))
+        # It closes by itself and a second one does not open on top.
+        self.assertIn("AIDYCOS_ASK_TIMEOUT:-600", text)
+        self.assertIn("app.get_is_remote()", text)
+        self.assertIn("--timeout=", text)
+
+    def test_timer_update_survives_the_end_of_its_service(self) -> None:
+        # systemd killed the setsid apply.sh as soon as the oneshot service
+        # that asked the question exited.
+        text = UPDATER.read_text(encoding="utf-8")
+        launch = text[text.index("release_update_lock\n# The daily timer"):]
+        self.assertIn("systemd-run --user --scope", launch)
+        self.assertLess(launch.index("systemd-run --user --scope"), launch.index("is-active --quiet"))
+        self.assertLess(launch.index("is-active --quiet"), launch.index('notify_info "Actualizando'))
+
+    def test_apply_script_gets_the_lock_helpers(self) -> None:
+        text = UPDATER.read_text(encoding="utf-8")
+        self.assertIn('updater.index("# lock-helpers\\n")', text)
+        self.assertIn('if "acquire_update_lock()" not in text:', text)
+        self.assertNotIn("exec 9", text)
 
     def test_terminal_update_releases_the_lock_before_applying(self) -> None:
-        # Holding fd 9 while running apply.sh inline made it see "another
+        # Holding the lock while running apply.sh inline made it see "another
         # update" (this very process) and quit silently without updating.
         text = UPDATER.read_text(encoding="utf-8")
         start = text.index('if [[ "${gui_apply}" != 1 ]]; then')
         block = text[start:text.index("fi\n", start)]
-        self.assertLess(block.index("exec 9>&-"), block.index('bash "${apply_script}"'))
+        self.assertLess(block.index("release_update_lock"), block.index('bash "${apply_script}"'))
         self.assertIn("Ya hay una actualización de AidyCOS en curso", text)
 
     def test_installer_skips_repeated_apt_and_deploys(self) -> None:
@@ -152,31 +191,49 @@ rm -f "$LOCK"
         self.assertLess(text.index("\ninstall_jugoo\n"), text.index("\nrestart_jugoo_shell\n"))
 
         start = text.index("restart_jugoo_shell() {")
-        end = text.index("\n}\n", start) + 3
-        function = text[start:end]
+        end = text.index("\n}\n", text.index("start_jugoo_bar() {")) + 3
+        functions = text[start:end]
 
-        def run(changed: str, owned: str) -> list[str]:
+        def run(changed: str, owned: str, comes_back: bool = True) -> list[str]:
             with tempfile.TemporaryDirectory() as tmp:
                 bin_dir = Path(tmp)
                 calls = bin_dir / "calls"
+                home = bin_dir / "home"
+                launcher = home / ".local" / "bin" / "jugoo"
+                launcher.parent.mkdir(parents=True)
+                launcher.write_text('#!/bin/sh\necho "launcher" >>"$CALLS"\n', encoding="utf-8")
+                launcher.chmod(0o755)
+                # The bus pid changes after the restart only when the bar comes back.
+                pid_body = (
+                    'n=$(cat "$CALLS.n" 2>/dev/null || echo 0); echo $((n+1)) >"$CALLS.n"; '
+                    'if [ "$n" -eq 0 ] || [ "$BACK" != 1 ]; then echo "(uint32 100,)"; '
+                    'else echo "(uint32 200,)"; fi'
+                )
                 for name, body in (
                     ("systemctl", 'echo "systemctl $*" >>"$CALLS"'),
                     (
                         "gdbus",
                         'echo "gdbus $*" >>"$CALLS"\n'
-                        'case "$*" in *NameHasOwner*) echo "($OWNED,)";; esac',
+                        'case "$*" in *NameHasOwner*) echo "($OWNED,)";; '
+                        f'*GetConnectionUnixProcessID*) {pid_body};; esac',
                     ),
                 ):
                     tool = bin_dir / name
                     tool.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
                     tool.chmod(0o755)
-                script = f"set -euo pipefail\n{function}\nJUGOO_CHANGED={changed}\nrestart_jugoo_shell\n"
-                subprocess.run(
-                    ["bash", "-c", script],
-                    check=True,
-                    capture_output=True,
-                    env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CALLS": str(calls), "OWNED": owned},
+                script = (
+                    f"set -euo pipefail\naidycos_pide() {{ echo \"pide $*\" >>\"$CALLS\"; }}\n{functions}\n"
+                    f"JUGOO_CHANGED={changed}\nrestart_jugoo_shell\nsleep 0.5\n"
                 )
+                env = {
+                    key: value for key, value in os.environ.items()
+                    if key not in ("HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY")
+                }
+                env.update({
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}", "CALLS": str(calls), "OWNED": owned,
+                    "BACK": "1" if comes_back else "0", "HOME": str(home), "JUGOO_RESTART_WAIT": "2",
+                })
+                subprocess.run(["bash", "-c", script], check=True, capture_output=True, env=env)
                 return calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
 
         self.assertEqual(run("0", "true"), [])
@@ -185,6 +242,37 @@ rm -f "$LOCK"
         self.assertFalse(any("Activate" in line for line in idle))
         running = run("1", "true")
         self.assertTrue(any("org.gtk.Actions.Activate restart" in line for line in running))
+        self.assertNotIn("launcher", running)
+        # The new bar never showed up: start it, and ask for a new session.
+        lost = run("1", "true", comes_back=False)
+        self.assertIn("launcher", lost)
+        self.assertTrue(any(line.startswith("pide sesion") for line in lost))
+
+    def test_plugins_never_recompile_during_an_update_without_need(self) -> None:
+        # g++ on every update froze PCs with little RAM.
+        for path in (HYPRBARS, CSD):
+            text = path.read_text(encoding="utf-8")
+            loaded_branch = text[text.index("no cargó en esta sesión"):]
+            self.assertIn('if [[ -n "${AIDYCOS_PREPARADO:-}" ]]; then', text)
+            self.assertIn("MemAvailable", text)
+            self.assertIn("nice -n 19 ionice -c 3 g++", text)
+            self.assertLess(text.index("MemAvailable"), text.index("nice -n 19 ionice -c 3 g++"))
+            self.assertIn("se cargará al volver a entrar", text)
+
+    def test_plugin_failure_does_not_abort_the_update(self) -> None:
+        text = INSTALLER.read_text(encoding="utf-8")
+        block = text[text.index("plugin_warning() {"):text.index("# GNOME/IBus default Super+Space")]
+        self.assertNotIn("exit 1", block)
+        self.assertIn('aidycos_pide sesion', block)
+
+    def test_old_root_launchers_are_removed(self) -> None:
+        text = INSTALLER.read_text(encoding="utf-8")
+        self.assertIn("for stale in /usr/local/bin/jugoo /usr/local/bin/aidycos-update; do", text)
+        self.assertIn("JUGOO_BUS_NAME=com.jugoo.Shell", text)
+        lua = (ROOT / "packaging" / "hyprland" / "aidycos.lua").read_text(encoding="utf-8")
+        self.assertIn('local JUGOO = HOME .. "/.local/bin/jugoo"', lua)
+        self.assertIn('exec(HOME .. "/.local/bin/aidycos-update --check")', lua)
+        self.assertNotIn('exec("jugoo action', lua)
 
     def test_plugins_do_not_reload_when_already_built(self) -> None:
         for path in (HYPRBARS, CSD):

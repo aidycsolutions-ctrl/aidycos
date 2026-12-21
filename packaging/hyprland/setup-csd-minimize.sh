@@ -168,6 +168,12 @@ elif [[ -f "$STAMP" && "$(cat "$STAMP")" == "$running" ]]; then
     if plugin_loaded; then
         exit 0
     fi
+    if [[ -n "${AIDYCOS_PREPARADO:-}" ]]; then
+        # Already built for this Hyprland: recompiling gives the same .so, and
+        # g++ on a PC with 8 GB or less froze it on every update.
+        echo "Aviso: csd-minimize no cargó en esta sesión; se cargará al volver a entrar." >&2
+        exit 0
+    fi
     echo "• csd-minimize no cargó en esta sesión; se recompila"
     needs_build=1
 else
@@ -214,7 +220,16 @@ cd "$work/csd"
 
 echo "• compilando csd-minimize"
 # shellcheck disable=SC2046
-if ! g++ -shared -fPIC -O2 -std=c++2b --no-gnu-unique \
+# During an update the desktop is in use: g++ needs 1-2 GB, and on PCs with
+# little RAM it swapped until the PC froze. Leave it for the next update.
+if [[ -n "${AIDYCOS_PREPARADO:-}" ]]; then
+    mem_free_mb="$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+    if (( mem_free_mb < ${AIDYCOS_COMPILE_MIN_MB:-1500} )); then
+        echo "Aviso: solo hay ${mem_free_mb} MB libres; csd-minimize se compila en la próxima actualización." >&2
+        exit 0
+    fi
+fi
+if ! nice -n 19 ionice -c 3 g++ -shared -fPIC -O2 -std=c++2b --no-gnu-unique \
     "${compat_inc[@]}" \
     $(pkg-config --cflags pixman-1 libdrm hyprland libinput libudev wayland-server xkbcommon) \
     main.cpp -o csd-minimize.so \

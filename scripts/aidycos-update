@@ -114,18 +114,23 @@ notify_info() {
 }
 
 # Enter activates Sí. Escape and the No button cancel.
+# 0 sí, 1 no, 3 ya hay otra pregunta abierta, 4 nadie contestó a tiempo,
+# 127 no hay cómo preguntar. A question left open used to block the updater
+# for hours; now it closes by itself and only a notification remains.
+ASK_TIMEOUT="${AIDYCOS_ASK_TIMEOUT:-600}"
 ask_update() {
-  local text="$1"
+  local text="$1" status
   if python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' >/dev/null 2>&1; then
-    python3 - "${text}" <<'PY'
+    python3 - "${text}" "${ASK_TIMEOUT}" <<'PY'
 import sys
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+from gi.repository import Gio, GLib, Gtk
 
 text = sys.argv[1]
+timeout = int(sys.argv[2])
 heading, _sep, body = text.partition("\n")
 
 
@@ -133,6 +138,8 @@ class Ask(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="com.aidycos.update-question")
         self.choice = -1
+        self.timed_out = False
+        self.cancel = Gio.Cancellable()
 
     def do_activate(self):
         # Without a window, GTK quits as soon as activate returns and the
@@ -147,7 +154,14 @@ class Ask(Gtk.Application):
         dialog.set_buttons(["_No", "_Sí"])
         dialog.set_default_button(1)
         dialog.set_cancel_button(0)
-        dialog.choose(None, None, self.on_choose)
+        dialog.choose(None, self.cancel, self.on_choose)
+        if timeout > 0:
+            GLib.timeout_add_seconds(timeout, self.on_timeout)
+
+    def on_timeout(self):
+        self.timed_out = True
+        self.cancel.cancel()
+        return GLib.SOURCE_REMOVE
 
     def on_choose(self, dialog, result):
         try:
@@ -159,56 +173,107 @@ class Ask(Gtk.Application):
 
 
 app = Ask()
+app.register(None)
+if app.get_is_remote():
+    # Another question is already on screen (timer and Super+Shift+U together).
+    sys.exit(3)
 app.run(None)
+if app.timed_out:
+    sys.exit(4)
 sys.exit(0 if app.choice == 1 else 1)
 PY
     return $?
   fi
   if command -v zenity >/dev/null 2>&1; then
+    status=0
     zenity --question --title="Actualización de AidyCOS" \
-      --ok-label="Sí" --cancel-label="No" \
-      --text="${text}" --width=460
-    return $?
+      --ok-label="Sí" --cancel-label="No" --timeout="${ASK_TIMEOUT}" \
+      --text="${text}" --width=460 || status=$?
+    # zenity answers 5 when --timeout runs out.
+    [[ "${status}" -ne 5 ]] || status=4
+    return "${status}"
   fi
   return 127
 }
 
-# The window daemon is restarted at the end of an update. Without CLOEXEC it
-# inherits this fd and holds the flock forever, so later updates only say
-# "ya hay una en curso" even though nothing is updating.
 # lock-helpers
-lock_fd_cloexec() {
-  python3 -c 'import fcntl,sys; fd=int(sys.argv[1]); fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.fcntl(fd, fcntl.F_GETFD) | fcntl.FD_CLOEXEC)' "$1"
+# The flock is held by a small Python process, never by this shell. A shell
+# fd is inherited by every daemon the update starts (the bar, the window
+# daemon…), and bash cannot mark it FD_CLOEXEC: a child process setting the
+# flag only changes its own copy. Such a daemon kept the lock forever, and
+# later updates said "ya hay una en curso" with nothing running. Python opens
+# files non-inheritable, and the holder lets go as soon as this shell exits.
+LOCK_HOLDER_PID=""
+lock_take() {
+  LOCK_HOLDER_PID="$(python3 - "${LOCK}" "$$" <<'PY'
+import fcntl, os, sys, time
+path, shell = sys.argv[1], int(sys.argv[2])
+fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)
+pid = os.fork()
+if pid:
+    print(pid)
+    sys.exit(0)
+# Free the caller's $(…) pipe and terminal; keep only the lock.
+null = os.open(os.devnull, os.O_RDWR)
+for target in (0, 1, 2):
+    os.dup2(null, target)
+os.setsid()
+while True:
+    try:
+        os.kill(shell, 0)
+    except ProcessLookupError:
+        break
+    except PermissionError:
+        pass
+    time.sleep(0.5)
+PY
+)" && [[ -n "${LOCK_HOLDER_PID}" ]]
+}
+
+release_update_lock() {
+  local pid="${LOCK_HOLDER_PID}" _try
+  LOCK_HOLDER_PID=""
+  [[ -n "${pid}" ]] || return 0
+  kill "${pid}" 2>/dev/null || return 0
+  # The next owner may take the lock right away: wait until it is free.
+  for _try in {1..40}; do
+    kill -0 "${pid}" 2>/dev/null || return 0
+    sleep 0.05
+  done
 }
 
 update_lock_is_live() {
-  local pid
-  # flock(1) records a pid that exits immediately, so /proc/locks is not a
-  # reliable owner. A real update is the script that is still running.
+  local pid ppid
+  # A real update is a bash still running the updater, the profile or
+  # apply.sh. Not an editor or a «git diff» that merely names the file, and
+  # not our own subshells: the one feeding this loop has our command line, so
+  # this always answered "live" and a stale lock never recovered (only a
+  # reboot cleared "ya hay una en curso").
   while read -r pid; do
     [[ -n "${pid}" && "${pid}" != "$$" ]] || continue
+    ppid="$(awk '{print $4}' "/proc/${pid}/stat" 2>/dev/null || true)"
+    [[ -n "${ppid}" && "${ppid}" != "$$" ]] || continue
     return 0
-  done < <(pgrep -f '[a]idycos-update|install-debian-profile[.]sh|/apply[.]sh' || true)
+  done < <(pgrep -f '^(/usr/bin/|/bin/)?bash [^ ]*(aidycos-update|install-debian-profile[.]sh|/apply[.]sh)( |$)' || true)
   return 1
 }
 
 acquire_update_lock() {
   mkdir -p "$(dirname "${LOCK}")"
-  exec 9>"${LOCK}"
-  lock_fd_cloexec 9 || true
-  if flock -n 9; then
+  if lock_take; then
     return 0
   fi
   if update_lock_is_live; then
     return 1
   fi
-  # A daemon kept the old inode. Replace the file so a finished update
-  # does not block the next one.
-  exec 9>&-
+  # A daemon started by an older updater kept the old inode. Replace the
+  # file so a finished update does not block the next one.
   rm -f "${LOCK}"
-  exec 9>"${LOCK}"
-  lock_fd_cloexec 9 || true
-  flock -n 9
+  lock_take
 }
 # end lock-helpers
 
@@ -303,6 +368,11 @@ with open(tmp, "w", encoding="utf-8") as handle:
 os.replace(tmp, path)
 STATE
 
+# The check is done. The question below can stay open for minutes: holding the
+# lock meanwhile made Super+Shift+U say "ya hay una en curso" with nothing
+# running. apply.sh takes the lock again before it changes anything.
+release_update_lock
+
 if [[ "${aidycos_changed}" != 1 && "${jugoo_changed}" != 1 ]]; then
   echo "AidyCOS está actualizado (${latest:0:8})."
   # The daily timer (systemd sets INVOCATION_ID) must stay quiet when nothing
@@ -336,7 +406,10 @@ if gui_available; then
   if [[ "${status}" -eq 0 ]]; then
     accept=1
     answered=1
-  elif [[ "${status}" -ne 127 ]]; then
+  elif [[ "${status}" -eq 3 ]]; then
+    echo "Ya hay una pregunta de actualización abierta en la pantalla."
+    exit 0
+  elif [[ "${status}" -ne 127 && "${status}" -ne 4 ]]; then
     answered=1
   fi
 fi
@@ -542,7 +615,7 @@ terminar() {
   # Ya no queda nada en curso: la pregunta no debe retener la contraseña ni
   # bloquear otra actualización.
   parar_sudo
-  exec 9>&-
+  release_update_lock
   if [[ -n "\${reiniciar}" ]]; then
     avisar "Actualización lista. Hace falta reiniciar el equipo: \${reiniciar}.\${extra}"
     if [[ "\${GUI_APPLY}" == 1 ]] && zenity --question --default-cancel --title="AidyCOS" --width=440 \\
@@ -627,14 +700,14 @@ python3 - "${apply_script}" "${BASH_SOURCE[0]}" <<'PY'
 import pathlib, sys
 apply = pathlib.Path(sys.argv[1])
 updater = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
-start = updater.index("lock_fd_cloexec()")
+start = updater.index("# lock-helpers\n")
 end = updater.index("# end lock-helpers\n")
 helpers = updater[start:end]
 text = apply.read_text(encoding="utf-8")
 needle = "if ! acquire_update_lock; then"
 if needle not in text:
     raise SystemExit("el aplicador no toma el bloqueo de la actualización")
-if "lock_fd_cloexec()" not in text:
+if "acquire_update_lock()" not in text:
     text = text.replace(needle, helpers + "\n" + needle, 1)
     apply.write_text(text, encoding="utf-8")
 PY
@@ -642,7 +715,7 @@ PY
 if [[ "${gui_apply}" != 1 ]]; then
   # The apply script takes the lock itself: holding it here made it think
   # another update was running, and it quit without doing anything.
-  exec 9>&-
+  release_update_lock
   bash "${apply_script}"
   exit 0
 fi
@@ -654,8 +727,25 @@ if ! command -v zenity >/dev/null 2>&1; then
 fi
 
 # The background job takes the lock. Release it here so that job can start.
-exec 9>&-
-if command -v setsid >/dev/null 2>&1; then
+release_update_lock
+# The daily timer runs this script as a systemd service. When it exits,
+# systemd kills everything left in the service, setsid or not: a "Sí" given to
+# the timer's question started the update and killed it a moment later. A
+# scope of its own takes apply.sh out of the service (and out of whatever
+# launched us) and keeps this environment: Wayland, D-Bus, PATH.
+if command -v systemd-run >/dev/null 2>&1 \
+  && systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
+  apply_unit="aidycos-actualizar-$(date +%s)-$$"
+  setsid systemd-run --user --scope --quiet --collect \
+    --unit="${apply_unit}" --description="Actualizar AidyCOS" \
+    bash "${apply_script}" </dev/null >/dev/null 2>&1 &
+  # Exit only once apply.sh sits in its scope: before that, the end of the
+  # timer's service would still kill it.
+  for _try in {1..50}; do
+    systemctl --user is-active --quiet "${apply_unit}.scope" 2>/dev/null && break
+    sleep 0.1
+  done
+elif command -v setsid >/dev/null 2>&1; then
   setsid bash "${apply_script}" </dev/null >/dev/null 2>&1 &
 else
   nohup bash "${apply_script}" </dev/null >/dev/null 2>&1 &

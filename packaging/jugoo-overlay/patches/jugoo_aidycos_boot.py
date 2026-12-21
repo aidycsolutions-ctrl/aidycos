@@ -324,7 +324,8 @@ def _apply_quiet_relaunch() -> None:
             return
 
     def relaunch_shell() -> None:
-        jugoo = shutil.which("jugoo")
+        own = os.path.join(os.environ.get("XDG_BIN_HOME") or os.path.expanduser("~/.local/bin"), "jugoo")
+        jugoo = own if os.access(own, os.X_OK) else shutil.which("jugoo")
         argv = [jugoo] if jugoo else [sys.executable, "-m", "shell", *sys.argv[1:]]
         subprocess.Popen(
             ["bash", "-c", 'sleep 0.45; exec "$@"', "jugoo-relaunch", *argv],
@@ -334,8 +335,6 @@ def _apply_quiet_relaunch() -> None:
             stderr=subprocess.DEVNULL,
             close_fds=True,
         )
-        import os
-
         os._exit(0)
 
     relaunch.relaunch_shell = relaunch_shell

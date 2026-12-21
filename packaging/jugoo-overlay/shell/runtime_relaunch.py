@@ -8,9 +8,23 @@ import subprocess
 import sys
 
 
+def _jugoo_launcher() -> str | None:
+    """The launcher AidyCOS keeps in ~/.local/bin, then whatever PATH finds.
+
+    Without ~/.local/bin in the session PATH, ``which`` found an old root copy
+    in /usr/local/bin that started the bar from /opt/aidyc/jugoo, a folder the
+    update deletes: the bar did not come back after an update.
+    """
+    bin_home = os.environ.get("XDG_BIN_HOME") or os.path.expanduser("~/.local/bin")
+    own = os.path.join(bin_home, "jugoo")
+    if os.access(own, os.X_OK):
+        return own
+    return shutil.which("jugoo")
+
+
 def relaunch_argv() -> list[str]:
     """Build argv for replacing this process with a fresh Jugoo instance."""
-    jugoo = shutil.which("jugoo")
+    jugoo = _jugoo_launcher()
     if jugoo:
         return [jugoo]
     return [sys.executable, "-m", "shell", *sys.argv[1:]]

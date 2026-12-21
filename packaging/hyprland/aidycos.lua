@@ -89,8 +89,12 @@ local function exec(cmd)
     return hl.dsp.exec_cmd(cmd)
 end
 
+-- Ruta completa: si el PATH de la sesión no trae ~/.local/bin, «jugoo» a secas
+-- corría una copia vieja de /usr/local/bin que arrancaba la barra desde /opt.
+local JUGOO = HOME .. "/.local/bin/jugoo"
+
 local function jugoo(action)
-    return exec("jugoo action " .. action)
+    return exec(JUGOO .. " action " .. action)
 end
 
 -- Una clave que cada plugin registra al cargarse (para Hyprland sin
@@ -286,7 +290,7 @@ function M.final()
     -- Apps propias de AidyCOS.
     bind_own("SUPER + G", exec("aidyship ui"))
     bind_own("SUPER + K", exec("aidycalc ui"))
-    bind_own("SUPER + SHIFT + U", exec("aidycos-update --check"))
+    bind_own("SUPER + SHIFT + U", exec(HOME .. "/.local/bin/aidycos-update --check"))
     bind_own("SUPER + CTRL + A", exec(JV .. " aidyc"))
 
     -- Resto de la capa AidyCOS, solo en teclas libres.

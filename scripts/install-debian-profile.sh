@@ -806,6 +806,22 @@ install_jugoo() {
   # Keep one user launcher for Hyprland, actions and the task watcher.
   local user_launcher="${HOME}/.local/bin/jugoo"
   install -m 0755 "${ROOT}/packaging/jugoo-launcher" "${user_launcher}"
+  # Older profiles installed these as root and nothing removed them. When the
+  # session PATH lacks ~/.local/bin, «jugoo» and «aidycos-update» ran those
+  # copies: the old launcher starts the bar from /opt/aidyc/jugoo, which this
+  # update deletes, so the bar did not come back. Only our own copies go.
+  local stale stale_marker
+  for stale in /usr/local/bin/jugoo /usr/local/bin/aidycos-update; do
+    [[ -f "${stale}" ]] || continue
+    case "${stale}" in
+      */jugoo) stale_marker='JUGOO_BUS_NAME=com.jugoo.Shell' ;;
+      *) stale_marker='aidycsolutions-ctrl/aidycos' ;;
+    esac
+    if grep -qF "${stale_marker}" "${stale}" 2>/dev/null; then
+      sudo rm -f -- "${stale}"
+      echo "Se quitó la copia vieja ${stale} (la vigente está en ~/.local/bin)."
+    fi
+  done
   local service_dir="${config_home}/systemd/user/jugoo-task-watcher.service.d"
   local service_dropin="${service_dir}/aidycos.conf"
   local service_src="${ROOT}/packaging/systemd/jugoo-task-watcher.service.d/aidycos.conf"
@@ -1567,37 +1583,38 @@ export HYPR_SESSION_PENDING
 
 # Title-bar buttons: compile hyprbars here (not via Jugoo). Sources are vendored
 # so flaky GitHub/SSL on test laptops cannot leave windows without min/close.
-# hyprland-dev still comes from backports; failure must abort the profile.
+# hyprland-dev still comes from backports.
 # HYPRBARS_FORCE=1 rebuilds even when the version stamp matches (repair path).
+# A missing plugin only costs the window buttons, so it warns and the profile
+# goes on. Stopping here (exit 1) used to leave every update half applied:
+# Jugoo and Hyprland already changed, the bar not restarted, the version not
+# recorded, so the same update came back again and again, each time with g++.
+plugin_warning() {
+  echo "Aviso: $1" >&2
+  shift
+  local line
+  for line in "$@"; do echo "  ${line}" >&2; done
+  aidycos_pide sesion "botones de las ventanas (ver update.log)"
+}
 if ! bash "${ROOT}/packaging/hyprland/setup-hyprbars.sh"; then
-  echo "ERROR: no se pudieron instalar los botones de título (hyprbars)." >&2
-  echo "Sin ~/.local/lib/jugoo/hyprbars.so las ventanas no muestran minimizar/cerrar." >&2
-  echo "Revisa hyprland-dev (trixie-backports) y libhyprutils-dev (debe coincidir con version.h)." >&2
-  echo "Reparación manual: HYPRBARS_FORCE=1 bash packaging/hyprland/setup-hyprbars.sh" >&2
-  exit 1
-fi
-if [[ ! -f "${HOME}/.local/lib/jugoo/hyprbars.so" ]]; then
-  echo "ERROR: hyprbars no quedó instalado tras setup-hyprbars.sh." >&2
-  exit 1
-fi
-if [[ "${HYPR_SESSION_PENDING}" != 1 && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
-  if ! hyprctl plugin list 2>/dev/null | grep -qi '^Plugin hyprbars'; then
-    echo "ERROR: hyprbars.so existe pero Hyprland no cargó el plugin." >&2
-    echo "Prueba: HYPRBARS_FORCE=1 bash ${ROOT}/packaging/hyprland/setup-hyprbars.sh && hyprctl reload" >&2
-    hyprctl plugin list 2>/dev/null || true
-    exit 1
-  fi
+  plugin_warning "no se pudieron instalar los botones de título (hyprbars)." \
+    "Sin ~/.local/lib/jugoo/hyprbars.so las ventanas no muestran minimizar/cerrar." \
+    "Revisa hyprland-dev (trixie-backports) y libhyprutils-dev (debe coincidir con version.h)." \
+    "Reparación manual: HYPRBARS_FORCE=1 bash packaging/hyprland/setup-hyprbars.sh"
+elif [[ ! -f "${HOME}/.local/lib/jugoo/hyprbars.so" ]]; then
+  plugin_warning "hyprbars no quedó instalado tras setup-hyprbars.sh."
+elif [[ "${HYPR_SESSION_PENDING}" != 1 && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1 \
+  && ! hyprctl plugin list 2>/dev/null | grep -qi '^Plugin hyprbars'; then
+  plugin_warning "hyprbars.so existe pero Hyprland no cargó el plugin." \
+    "Prueba: HYPRBARS_FORCE=1 bash ${ROOT}/packaging/hyprland/setup-hyprbars.sh && hyprctl reload"
 fi
 # CSD minimize: Cursor/Chrome/Electron draw their own caption buttons; Hyprland
 # ignores those minimize clicks unless csd-minimize routes them to ventanas.
 if ! bash "${ROOT}/packaging/hyprland/setup-csd-minimize.sh"; then
-  echo "ERROR: no se pudo instalar csd-minimize (minimizar de Cursor/Chrome)." >&2
-  echo "Reparación: CSD_MINIMIZE_FORCE=1 bash packaging/hyprland/setup-csd-minimize.sh" >&2
-  exit 1
-fi
-if [[ ! -f "${HOME}/.local/lib/jugoo/csd-minimize.so" ]]; then
-  echo "ERROR: csd-minimize no quedó instalado tras setup-csd-minimize.sh." >&2
-  exit 1
+  plugin_warning "no se pudo instalar csd-minimize (minimizar de Cursor/Chrome)." \
+    "Reparación: CSD_MINIMIZE_FORCE=1 bash packaging/hyprland/setup-csd-minimize.sh"
+elif [[ ! -f "${HOME}/.local/lib/jugoo/csd-minimize.so" ]]; then
+  plugin_warning "csd-minimize no quedó instalado tras setup-csd-minimize.sh."
 fi
 # GNOME/IBus default Super+Space for input-source switch; free it for the launcher.
 if command -v gsettings >/dev/null 2>&1; then
@@ -1673,13 +1690,74 @@ restart_jugoo_shell() {
   if [[ "${owned}" != *true* ]]; then
     return 0
   fi
-  if gdbus call --session --timeout 3 --dest com.jugoo.Shell \
+  local old_pid
+  old_pid="$(jugoo_bar_pid)"
+  if ! gdbus call --session --timeout 3 --dest com.jugoo.Shell \
     --object-path /com/jugoo/Shell --method org.gtk.Actions.Activate \
     restart '[]' '{}' >/dev/null 2>&1; then
-    echo "Barra de Jugoo reiniciada con la versión nueva."
-  else
     echo "Jugoo actualizado; reinicia la barra con Super+Shift+J para ver los cambios."
+    return 0
   fi
+  # The bar relaunches itself, and nothing brought it back when the new one
+  # failed to start: the desktop stayed without a bar until a reboot.
+  if jugoo_bar_back "${old_pid}"; then
+    echo "Barra de Jugoo reiniciada con la versión nueva."
+    return 0
+  fi
+  echo "La barra de Jugoo no volvió sola; se arranca otra vez." >&2
+  start_jugoo_bar
+  if jugoo_bar_back "${old_pid}"; then
+    echo "Barra de Jugoo arrancada con la versión nueva."
+  else
+    echo "Aviso: la barra de Jugoo no arrancó. Pulsa Super+Shift+J o cierra sesión." >&2
+    aidycos_pide sesion "la barra Jugoo no volvió a arrancar"
+  fi
+}
+
+# PID that owns com.jugoo.Shell on the session bus, empty when nobody does.
+jugoo_bar_pid() {
+  gdbus call --session --timeout 2 --dest org.freedesktop.DBus \
+    --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.GetConnectionUnixProcessID com.jugoo.Shell 2>/dev/null \
+    | sed -n 's/.*uint32 \([0-9][0-9]*\).*/\1/p'
+}
+
+# Waits for a bar other than OLD_PID. Slow PCs need several seconds to start it.
+jugoo_bar_back() {
+  local old_pid="$1" pid _try
+  for _try in $(seq "${JUGOO_RESTART_WAIT:-60}"); do
+    pid="$(jugoo_bar_pid)"
+    if [[ -n "${pid}" && "${pid}" != "${old_pid}" ]]; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+# Hyprland starts it, as at login: with the session environment and not with
+# the low priority of the update. Never in the foreground of the installer.
+start_jugoo_bar() {
+  local launcher="${HOME}/.local/bin/jugoo"
+  # ventanas.dispatch speaks both configs: with Lua (Hyprland 0.55) a plain
+  # «hyprctl dispatch exec» is a syntax error that still exits 0.
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -f "${HYPR_DIR:-}/scripts/ventanas.py" ]] \
+    && python3 - "${HYPR_DIR}/scripts" "${launcher}" <<'PY' >/dev/null 2>&1; then
+import shlex, sys
+sys.path.insert(0, sys.argv[1])
+import ventanas
+ventanas.dispatch("exec " + shlex.quote(sys.argv[2]))
+PY
+    return 0
+  fi
+  setsid nohup python3 -c 'import os,sys
+for fd in range(3, 256):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+os.execv(sys.argv[1], sys.argv[1:])' "${launcher}" </dev/null >/dev/null 2>&1 &
+  disown || true
 }
 restart_jugoo_shell
 # After the restart: the old bar imports modules from its folder until it exits.
