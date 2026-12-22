@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-debian-profile.sh"
+LIB = ROOT / "scripts" / "lib-actualizar.sh"
 UPDATER = ROOT / "scripts" / "aidycos-update"
 BOOT = ROOT / "packaging" / "boot" / "apply-aidycos-boot.sh"
 NETWORK = ROOT / "packaging" / "network" / "apply-aidycos-network.sh"
@@ -191,7 +192,7 @@ rm -f "$LOCK" "$LOCK.pid"
         self.assertLess(text.index("\ninstall_jugoo\n"), text.index("\nrestart_jugoo_shell\n"))
 
         start = text.index("restart_jugoo_shell() {")
-        end = text.index("\n}\n", text.index("start_jugoo_bar() {")) + 3
+        end = text.index("\n}\n", start) + 3
         functions = text[start:end]
 
         def run(changed: str, owned: str, comes_back: bool = True) -> list[str]:
@@ -222,7 +223,8 @@ rm -f "$LOCK" "$LOCK.pid"
                     tool.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
                     tool.chmod(0o755)
                 script = (
-                    f"set -euo pipefail\naidycos_pide() {{ echo \"pide $*\" >>\"$CALLS\"; }}\n{functions}\n"
+                    f"set -euo pipefail\nsource '{LIB}'\n"
+                    f"aidycos_pide() {{ echo \"pide $*\" >>\"$CALLS\"; }}\n{functions}\n"
                     f"JUGOO_CHANGED={changed}\nrestart_jugoo_shell\nsleep 0.5\n"
                 )
                 env = {

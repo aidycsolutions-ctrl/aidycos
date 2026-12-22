@@ -396,6 +396,15 @@ export AIDYCOS_PIDE_FILE="${XDG_DATA_HOME:-${HOME}/.local/share}/aidycos/update-
 mkdir -p "$(dirname "${AIDYCOS_PIDE_FILE}")"
 : >"${AIDYCOS_PIDE_FILE}"
 
+# Antes del primer apt-get: una barra de Jugoo sin el arreglo de su círculo de
+# descargas lanza apt-get sin fin hasta trabar el equipo. Vuelve al terminar,
+# también si la actualización falla o se corta.
+trap 'aidycos_barra_reabrir || true' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+aidycos_barra_cerrar_si_vieja
+
 prune_redundant_aidycos_sources
 
 sources_changed=0
@@ -1714,52 +1723,19 @@ restart_jugoo_shell() {
   fi
 }
 
-# PID that owns com.jugoo.Shell on the session bus, empty when nobody does.
-jugoo_bar_pid() {
-  gdbus call --session --timeout 2 --dest org.freedesktop.DBus \
-    --object-path /org/freedesktop/DBus \
-    --method org.freedesktop.DBus.GetConnectionUnixProcessID com.jugoo.Shell 2>/dev/null \
-    | sed -n 's/.*uint32 \([0-9][0-9]*\).*/\1/p'
-}
-
-# Waits for a bar other than OLD_PID. Slow PCs need several seconds to start it.
-jugoo_bar_back() {
-  local old_pid="$1" pid _try
-  for _try in $(seq "${JUGOO_RESTART_WAIT:-60}"); do
-    pid="$(jugoo_bar_pid)"
-    if [[ -n "${pid}" && "${pid}" != "${old_pid}" ]]; then
-      return 0
-    fi
-    sleep 0.5
-  done
-  return 1
-}
-
-# Hyprland starts it, as at login: with the session environment and not with
-# the low priority of the update. Never in the foreground of the installer.
-start_jugoo_bar() {
-  local launcher="${HOME}/.local/bin/jugoo"
-  # ventanas.dispatch speaks both configs: with Lua (Hyprland 0.55) a plain
-  # «hyprctl dispatch exec» is a syntax error that still exits 0.
-  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -f "${HYPR_DIR:-}/scripts/ventanas.py" ]] \
-    && python3 - "${HYPR_DIR}/scripts" "${launcher}" <<'PY' >/dev/null 2>&1; then
-import shlex, sys
-sys.path.insert(0, sys.argv[1])
-import ventanas
-ventanas.dispatch("exec " + shlex.quote(sys.argv[2]))
-PY
-    return 0
-  fi
-  setsid nohup python3 -c 'import os,sys
-for fd in range(3, 256):
-    try:
-        os.close(fd)
-    except OSError:
-        pass
-os.execv(sys.argv[1], sys.argv[1:])' "${launcher}" </dev/null >/dev/null 2>&1 &
-  disown || true
-}
+# jugoo_bar_pid, jugoo_bar_back y start_jugoo_bar están en lib-actualizar.sh.
 restart_jugoo_shell
+# La barra vieja se cerró antes de apt. Vuelve ya si la Jugoo instalada trae el
+# arreglo; si no (checkout con cambios), al final, después del último apt-get.
+if [[ "${AIDYCOS_BARRA_CERRADA}" == 1 ]]; then
+  barra_fuente=""
+  if [[ -r "${CONFIG_HOME}/aidycos/jugoo-source" ]]; then
+    IFS= read -r barra_fuente <"${CONFIG_HOME}/aidycos/jugoo-source" || true
+  fi
+  if aidycos_jugoo_con_arreglo "${barra_fuente:-${CONFIG_HOME}/jugoo}"; then
+    aidycos_barra_reabrir
+  fi
+fi
 # After the restart: the old bar imports modules from its folder until it exits.
 jugoo_remove_legacy "${CONFIG_HOME}/jugoo"
 

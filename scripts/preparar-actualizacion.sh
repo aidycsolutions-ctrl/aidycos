@@ -19,7 +19,11 @@ mkdir -p "${CACHE}/repos"
 rm -f "${CACHE}/listo"
 rm -rf "${CACHE}/wheel" "${CACHE}/tmp"
 mkdir -p "${CACHE}/wheel" "${CACHE}/tmp"
-trap 'rm -rf "${CACHE}/tmp"' EXIT
+# La barra vuelve aunque la descarga falle o se corte (ver aidycos_barra_reabrir).
+trap 'rm -rf "${CACHE}/tmp"; aidycos_barra_reabrir || true' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 avance() {
   echo "[descarga] $2"
@@ -66,6 +70,9 @@ if ! sh "${ROOT}/scripts/aidycos-voice-setup"; then
 fi
 
 avance 0.7 "Paquetes"
+# Antes del primer apt-get: una barra de Jugoo sin el arreglo de su círculo de
+# descargas lanza apt-get sin fin hasta trabar el equipo.
+aidycos_barra_cerrar_si_vieja
 # Una actualización cortada (equipo apagado a medias) deja APT bloqueado.
 if [[ -n "$(dpkg --audit 2>/dev/null)" ]]; then
   echo "Se termina una instalación de paquetes que quedó a medias."
