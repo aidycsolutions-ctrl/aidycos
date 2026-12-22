@@ -216,7 +216,56 @@ end
 
 local M = {}
 
+-- Panel interno apagado mientras haya un monitor externo conectado. Va en la
+-- configuración, no en un script de inicio: cada recarga de Hyprland vuelve a
+-- encender lo que solo se apagó en vivo. Se mira en sysfs porque al arrancar
+-- Hyprland aún no tiene lista de monitores.
+local SYSFS_DRM = "/sys/class/drm"
+
+local function connected(kinds)
+    local found = {}
+    for card = 0, 9 do
+        for _, kind in ipairs(kinds) do
+            for n = 1, 8 do
+                local name = kind .. "-" .. n
+                local handle = io.open(SYSFS_DRM .. "/card" .. card .. "-" .. name .. "/status")
+                if handle then
+                    if handle:read("l") == "connected" then
+                        found[#found + 1] = name
+                    end
+                    handle:close()
+                end
+            end
+        end
+    end
+    return found
+end
+
+local function prefer_external()
+    local last = {}
+    local function apply()
+        local external = #connected({ "HDMI-A", "HDMI-B", "DP", "DVI-D", "DVI-I", "DVI-A", "VGA" }) > 0
+        for _, name in ipairs(connected({ "eDP", "LVDS", "DSI" })) do
+            if external and last[name] ~= true then
+                hl.monitor({ output = name, disabled = true })
+                last[name] = true
+            elseif not external and last[name] == true then
+                hl.monitor({ output = name, mode = "preferred", position = "auto", scale = "auto", disabled = false })
+                last[name] = false
+            end
+        end
+    end
+    apply()
+    local function later()
+        hl.timer(apply, { timeout = 500, type = "oneshot" })
+    end
+    hl.on("monitor.added", later)
+    hl.on("monitor.removed", later)
+end
+
 function M.final()
+    prefer_external()
+
     -- Restaurar hl.bind: de aquí en adelante, binds sin anotar.
     if watching then
         hl.bind = raw_bind
