@@ -398,6 +398,11 @@ def _apply_theme_reload_guard() -> None:
     """
     import shell.ui.theme as theme_mod
 
+    # Newer Jugoo already skips equal writes and reloads (and honours the
+    # corner style, which the replacement below does not).
+    if hasattr(theme_mod, "write_if_changed"):
+        return
+
     def _export_hyprland(self, theme) -> None:
         path = self._hypr_export_path
         if path is None:
