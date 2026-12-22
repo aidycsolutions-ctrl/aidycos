@@ -1,7 +1,8 @@
 [Unit]
-Description=Start AidyLink 20 seconds after desktop session startup
-Wants=graphical-session.target
-After=graphical-session.target
+Description=Start AidyLink 20 seconds after the user session starts
+# Sin Wants/After=graphical-session.target: un timer va antes de timers.target,
+# que va antes de basic.target, y la sesión gráfica llega después. systemd
+# rompía ese ciclo quitando timers.target en casi todos los arranques.
 
 [Timer]
 OnActiveSec=20s

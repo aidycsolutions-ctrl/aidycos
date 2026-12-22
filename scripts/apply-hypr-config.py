@@ -84,6 +84,10 @@ COMPAT_PATCHES = {
     "config/hyprfocus.lua": (
         ("ipairs(hl.get_loaded_plugins() or {})",
          "ipairs((hl.get_loaded_plugins and hl.get_loaded_plugins()) or {})"),
+        # Sin /var/cache/hyprpm/$USER, hyprpm llama a «sudo mkdir» y espera en cada
+        # sesión una contraseña que nadie ve.
+        ('hl.exec_cmd("hyprpm reload -n")',
+         'hl.exec_cmd("[ ! -d /var/cache/hyprpm/$USER ] || hyprpm reload -n")'),
     ),
 }
 

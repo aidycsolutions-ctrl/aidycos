@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -25,13 +29,28 @@ def parse_unit(path: Path) -> dict[str, str]:
 
 
 class AidyLinkBackgroundServiceTests(unittest.TestCase):
-    def test_timer_delays_daemon_after_graphical_session(self) -> None:
+    def test_timer_delays_daemon_after_session_start(self) -> None:
         timer = parse_unit(AIDYLINK / "aidylink.timer")
         self.assertEqual(timer["OnActiveSec"], "20s")
         self.assertEqual(timer["Unit"], "aidylink.service")
         self.assertEqual(timer["WantedBy"], "default.target")
-        self.assertEqual(timer["Wants"], "graphical-session.target")
-        self.assertEqual(timer["After"], "graphical-session.target")
+        # Ordering a timer after the graphical session is a cycle with
+        # timers.target: systemd dropped timers.target on almost every boot.
+        self.assertNotIn("Wants", timer)
+        self.assertNotIn("After", timer)
+        self.assertNotIn("Requires", timer)
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze no instalado")
+    def test_timer_has_no_ordering_cycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("aidylink.timer", "aidylink.service"):
+                shutil.copy(AIDYLINK / name, Path(tmp) / name)
+            result = subprocess.run(
+                ["systemd-analyze", "--user", "verify", "aidylink.timer"], cwd=tmp,
+                env={**os.environ, "SYSTEMD_UNIT_PATH": f"{tmp}:"},
+                capture_output=True, text=True, timeout=60,
+            )
+        self.assertNotIn("ordering cycle", result.stderr + result.stdout)
 
     def test_service_is_headless_restartable_and_stops_with_user_session(self) -> None:
         service = parse_unit(AIDYLINK / "aidylink.service")
