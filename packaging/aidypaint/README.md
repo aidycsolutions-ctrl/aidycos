@@ -16,6 +16,18 @@ Editor de dibujo de AidyCOS con capas (estilo edición Photoshop ligera).
   Cada paso muestra la figura punteada que toca y elige la herramienta sola; se arrastra del punto verde
   al rojo. Incluye «Hazlo por mí», «Saltar», «Atrás», 🧲 imán (acomoda la pieza si se acercan) y
   modo para colorear (solo contornos, luego el cubo de pintura).
+- **Animación** (botón 🎞️ en la cabecera o menú «Animación»): simulador de movimiento.
+  - *Ver*: arrastra varias imágenes (o una carpeta) a la ventana, usa «➕ Añadir imágenes…»,
+    corta una «🧩 Tira de sprites» en filas × columnas, o abre un GIF animado. Se ordenan por
+    nombre (frame2 antes que frame10).
+  - *Crear*: dibuja en el lienzo y pulsa «🖌️ Añadir el lienzo»; cambia un poco el dibujo y
+    vuelve a añadirlo. «✏️ Editar en el lienzo» lleva un fotograma al lienzo y
+    «⬅️ Guardar del lienzo» lo devuelve. 🧅 Papel cebolla muestra el fotograma anterior
+    transparente, en la vista previa y sobre el lienzo.
+  - Velocidad 1–30 fps, modos repetir / ida y vuelta / una vez, «Pausa ×N» por fotograma,
+    teclas espacio, ←, →, Inicio, Fin y Supr.
+  - Exporta PNG numerados, hoja de sprites PNG o GIF animado (este necesita `python3-pil`).
+  - Las imágenes de más de 1280 px se reducen al importarlas para no llenar la RAM.
 
 ```bash
 aidypaint

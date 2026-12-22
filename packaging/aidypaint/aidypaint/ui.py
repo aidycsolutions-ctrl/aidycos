@@ -14,6 +14,8 @@ import math  # noqa: E402
 
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
+from .animation import clone_surface
+from .animation_ui import AnimatorWindow
 from .branding import apply_branding, load_logo_pixbuf
 from .canvas import PALETTE, TEXT_FONT_CSS, CanvasModel, PaintColor, Tool, render_guide_preview
 from .guide import GUIDE_TEMPLATES, GuideTemplate
@@ -368,6 +370,8 @@ class PaintWindow(Gtk.Window):
         self._guide_timer: int | None = None
         self._guide_phase = 0.0
         self._guide_colored_default = True
+        self._animator: AnimatorWindow | None = None
+        self._canvas_onion: cairo.ImageSurface | None = None
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add(root)
@@ -416,6 +420,11 @@ class PaintWindow(Gtk.Window):
         learn.set_tooltip_text("Dibujos guiados figura a figura (casa, carro, silla…)")
         learn.connect("clicked", lambda *_: self._open_guide_picker())
         header.pack_end(learn, False, False, 0)
+        animate = Gtk.Button(label="🎞️ Animación")
+        animate.get_style_context().add_class("paint-header-btn")
+        animate.set_tooltip_text("Simulador de movimiento: junta varias imágenes y míralas animadas")
+        animate.connect("clicked", lambda *_: self._open_animator())
+        header.pack_end(animate, False, False, 0)
         return header
 
     def _build_menubar(self) -> Gtk.MenuBar:
@@ -508,6 +517,13 @@ class PaintWindow(Gtk.Window):
             )
         guide_items += [("-", lambda: None), ("Terminar dibujo guiado", self._stop_guide)]
         add_menu("Aprende a dibujar", guide_items)
+        add_menu(
+            "Animación",
+            [
+                ("Abrir simulador de animación", self._open_animator),
+                ("Añadir el dibujo como fotograma", self._add_canvas_to_animation),
+            ],
+        )
         return bar
 
     def _icon_button(self, tool: Tool) -> Gtk.Button:
@@ -1424,6 +1440,10 @@ class PaintWindow(Gtk.Window):
         ctx.rectangle(0, 0, self.model.width, self.model.height)
         ctx.fill()
         self.model.paint_to_context(ctx)
+        if self._canvas_onion is not None:
+            # Papel cebolla del animador: el fotograma anterior, transparente.
+            ctx.set_source_surface(self._canvas_onion, 0, 0)
+            ctx.paint_with_alpha(0.3)
         ctx.set_source_rgba(0, 0, 0, 0.25)
         ctx.set_line_width(1.0 / max(self.zoom, 0.01))
         ctx.rectangle(0.5 / self.zoom, 0.5 / self.zoom, self.model.width - 1 / self.zoom, self.model.height - 1 / self.zoom)
@@ -2114,6 +2134,41 @@ class PaintWindow(Gtk.Window):
             chosen = dialog.get_rgba()
             self._set_color(PaintColor(chosen.red, chosen.green, chosen.blue, chosen.alpha))
         dialog.destroy()
+
+    # ── Animación ────────────────────────────────────────────────────────
+
+    def _ensure_animator(self) -> AnimatorWindow:
+        if self._animator is None:
+            self._animator = AnimatorWindow(self, parent=self)
+        return self._animator
+
+    def _open_animator(self) -> None:
+        self._commit_inline_text()
+        self._ensure_animator().present_animator()
+
+    def _add_canvas_to_animation(self) -> None:
+        self._commit_inline_text()
+        animator = self._ensure_animator()
+        animator.add_from_canvas()
+        animator.present_animator()
+
+    def animation_canvas_surface(self) -> cairo.ImageSurface:
+        self._commit_inline_text()
+        self.model.clear_selection()
+        return clone_surface(self.model.export_flat_surface())
+
+    def animation_open_in_canvas(self, surface: cairo.ImageSurface, name: str) -> bool:
+        self._commit_inline_text()
+        if not self._confirm_discard():
+            return False
+        self.model.stop_guide()
+        self.model.load_surface(surface, path=None)
+        self.set_title(f"AidyPaint — {name}")
+        return True
+
+    def set_canvas_onion(self, surface: cairo.ImageSurface | None) -> None:
+        self._canvas_onion = surface
+        self.drawing.queue_draw()
 
     def _show_about(self) -> None:
         dialog = Gtk.MessageDialog(
