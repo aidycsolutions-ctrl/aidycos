@@ -660,6 +660,7 @@ remove_user_bits() {
   remove_path "${config_home}/systemd/user/aidycos-update-check.timer"
   remove_path "${config_home}/systemd/user/aidylink.service"
   remove_path "${config_home}/systemd/user/jugoo-task-watcher.service.d/aidycos.conf"
+  remove_path "${config_home}/systemd/user/jugoo-barra.service"
   remove_path "${data_home}/aidycos/patches"
   remove_path "${data_home}/aidycos/venv"
   remove_path "${data_home}/aidycos/github-commit"

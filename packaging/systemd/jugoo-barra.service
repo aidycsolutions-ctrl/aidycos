@@ -1,0 +1,21 @@
+[Unit]
+Description=Barra de Jugoo
+Documentation=file://%h/.local/bin/jugoo
+# No va en default.target: ~/.local/bin/jugoo la arranca cuando Hyprland lo
+# ejecuta al iniciar sesión, con el entorno de esa sesión (barra.env).
+# Si se cae más de 5 veces en 2 minutos, se deja de reabrir.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+EnvironmentFile=-%t/jugoo/barra.env
+ExecStart=%h/.local/bin/jugoo --en-servicio
+# Una caída o un cierre por falta de memoria la reabren; cerrarla a propósito
+# (SIGTERM, systemctl stop) no. «Reiniciar Jugoo» sale con 75 y vuelve a los 2 s.
+Restart=on-failure
+RestartSec=2
+# Solo la barra: las aplicaciones que abre siguen abiertas cuando se reinicia,
+# y la barra nueva cierra el proceso Qt que dejó la anterior.
+KillMode=process
+TimeoutStopSec=10

@@ -46,6 +46,66 @@ if [ "${1:-}" = "action" ] && [ "$#" -ge 2 ]; then
   set -- action "$@"
 fi
 
+# The bar runs as the user service jugoo-barra.service, which brings it back
+# if it crashes. Hyprland still runs plain `jugoo` at login: start the service
+# with this session's environment. Any other argument runs Jugoo directly.
+JUGOO_UNIT=jugoo-barra.service
+JUGOO_RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/jugoo"
+jugoo_wayland_alive() {
+  case "${WAYLAND_DISPLAY:-}" in
+    '') return 1 ;;
+    /*) [ -S "${WAYLAND_DISPLAY}" ] || return 1 ;;
+    *) [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/${WAYLAND_DISPLAY}" ] || return 1 ;;
+  esac
+  [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] \
+    || [ -d "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}" ]
+}
+jugoo_start_service() {
+  [ -z "${JUGOO_NO_SERVICE:-}" ] || return 1
+  [ -f "${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user/${JUGOO_UNIT}" ] || return 1
+  command -v systemctl >/dev/null 2>&1 || return 1
+  jugoo_wayland_alive || return 1
+  mkdir -p "${JUGOO_RUN}" || return 1
+  previous="$(sed -n 's/^HYPRLAND_INSTANCE_SIGNATURE=//p' "${JUGOO_RUN}/barra.env" 2>/dev/null || true)"
+  # The whole environment, as when Hyprland started the bar itself, but only
+  # for this unit: importing it into the user manager would leak to the rest.
+  python3 - "${JUGOO_RUN}/barra.env" <<'PY' || return 1
+import os, sys
+skip = {"_", "PWD", "OLDPWD", "SHLVL", "INVOCATION_ID", "JOURNAL_STREAM", "NOTIFY_SOCKET",
+        "MANAGERPID", "SYSTEMD_EXEC_PID", "LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES",
+        "JUGOO_NO_SERVICE"}
+lines = []
+for key, value in sorted(os.environ.items()):
+    if key in skip or "\n" in value or not key.replace("_", "a").isalnum():
+        continue
+    value = value.replace("\\", "\\\\").replace('"', '\\"')
+    lines.append(f'{key}="{value}"\n')
+tmp = sys.argv[1] + ".tmp"
+with open(tmp, "w", encoding="utf-8") as handle:
+    handle.writelines(lines)
+os.replace(tmp, sys.argv[1])
+PY
+  # A unit that gave up (5 crashes) must be able to start in a new session.
+  systemctl --user reset-failed "${JUGOO_UNIT}" >/dev/null 2>&1 || true
+  if systemctl --user --quiet is-active "${JUGOO_UNIT}" 2>/dev/null; then
+    # Still bound to a previous Hyprland: move it to this one.
+    if [ -n "${previous}" ] && [ "${previous}" != "\"${HYPRLAND_INSTANCE_SIGNATURE:-}\"" ]; then
+      systemctl --user restart "${JUGOO_UNIT}" || return 1
+    fi
+    return 0
+  fi
+  systemctl --user start "${JUGOO_UNIT}"
+}
+
+if [ "$#" -eq 0 ] && jugoo_start_service; then
+  exit 0
+fi
+if [ "${1:-}" = "--en-servicio" ]; then
+  shift
+  # The session is over: stop here instead of crashing until systemd gives up.
+  jugoo_wayland_alive || exit 0
+fi
+
 SOURCE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
 CONFIGURED=""
 if [ -r "${SOURCE_FILE}" ]; then

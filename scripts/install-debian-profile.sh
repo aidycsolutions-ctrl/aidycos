@@ -848,8 +848,18 @@ install_jugoo() {
       service_changed=1
     fi
   done
-  if [[ "${service_changed}" == 1 ]]; then
+  # The bar runs as a user service that brings it back if it crashes. Not
+  # enabled: ~/.local/bin/jugoo starts it when Hyprland runs it at login.
+  local bar_unit="${config_home}/systemd/user/jugoo-barra.service"
+  local bar_unit_changed=0
+  if [[ ! -f "${bar_unit}" ]] || ! cmp -s "${ROOT}/packaging/systemd/jugoo-barra.service" "${bar_unit}"; then
+    install -D -m 0644 "${ROOT}/packaging/systemd/jugoo-barra.service" "${bar_unit}"
+    bar_unit_changed=1
+  fi
+  if [[ "${service_changed}" == 1 || "${bar_unit_changed}" == 1 ]]; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+  if [[ "${service_changed}" == 1 ]]; then
     systemctl --user try-restart jugoo-task-watcher.service >/dev/null 2>&1 || true
   fi
   # hyprbars is owned by AidyCOS (packaging/hyprland/setup-hyprbars.sh) and runs

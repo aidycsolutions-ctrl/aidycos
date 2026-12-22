@@ -17,6 +17,10 @@ if not (JUGOO_DIR / "shell/__main__.py").is_file():
     raise SystemExit(f"aidycos: checkout de Jugoo inválido: {JUGOO_DIR}")
 
 PATCHES = Path.home() / ".local/share/aidycos/patches"
+# Under jugoo-barra.service «Reiniciar Jugoo» exits with this and Restart=on-failure
+# starts a clean bar 2 s later.
+BAR_UNIT = "jugoo-barra.service"
+SUPERVISED_RELAUNCH_EXIT = 75
 ICONS_PATCH = PATCHES / "icons.py"
 
 # Drop a stale PYTHONPATH pointing at /opt so user overlay modules win.
@@ -306,12 +310,45 @@ def _apply_active_window_icons() -> None:
     active_window.ActiveWindowWidget._render_player_idle = _render_player_idle
 
 
+def _main_process_of(unit: str) -> bool:
+    """True when this process is the main process of the user unit.
+
+    Asked at relaunch time, not at start: ``jugoo action restart`` replaces the
+    image with execv and keeps the PID, and apps opened from the bar run inside
+    the unit too, so neither the environment nor the cgroup tell it apart.
+    """
+    import subprocess
+
+    try:
+        done = subprocess.run(
+            ["systemctl", "--user", "show", "--property=MainPID", "--value", unit],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.stdout.strip() == str(os.getpid())
+
+
 def _apply_quiet_relaunch() -> None:
     """Replace in-process execv with a delayed respawn."""
     import shutil
     import subprocess
 
     import shell.runtime_relaunch as relaunch
+
+    def use(function) -> None:
+        def relaunch_shell() -> None:
+            # Under jugoo-barra.service systemd starts the bar again: a copy
+            # spawned here would stay outside its watch.
+            if _main_process_of(BAR_UNIT):
+                os._exit(SUPERVISED_RELAUNCH_EXIT)
+            function()
+
+        relaunch.relaunch_shell = relaunch_shell
+        # power.py imports the name itself; it may already be loaded.
+        power = sys.modules.get("shell.widgets.barra.power")
+        if power is not None and hasattr(power, "relaunch_shell"):
+            power.relaunch_shell = relaunch_shell
 
     local = PATCHES / "runtime_relaunch.py"
     if local.is_file():
@@ -320,7 +357,7 @@ def _apply_quiet_relaunch() -> None:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             relaunch.relaunch_argv = module.relaunch_argv
-            relaunch.relaunch_shell = module.relaunch_shell
+            use(module.relaunch_shell)
             return
 
     def relaunch_shell() -> None:
@@ -337,7 +374,7 @@ def _apply_quiet_relaunch() -> None:
         )
         os._exit(0)
 
-    relaunch.relaunch_shell = relaunch_shell
+    use(relaunch_shell)
 
 
 def _apply_workspace_strip_defaults() -> None:
