@@ -66,6 +66,8 @@ OPTIONAL_MODULES = {
     "config/local.lua": "-- Ajustes propios de este equipo (teclado, dispositivos…). Fuera de git.\n",
     "config/jugoo_atajos.lua": "-- Atajos personalizados: lo reescribe Jugoo (Configuración → Atajos).\n",
     "config/jugoo_monitores.lua": "-- Resolución por monitor: lo reescribe Jugoo (Configuración → Pantalla y bloqueo).\n",
+    # jugoo_gaming.lua lo carga; sin él las funciones de juego siguen activas.
+    "config/jugoo_juegos.lua": "-- Funciones de juego: lo reescribe Jugoo (Configuración → Juegos).\nreturn { enabled = true }\n",
     # hyprland.lua llama a su apply(); Jugoo lo reescribe al arrancar.
     "config/jugoo_theme_generated.lua": "-- Tema: lo reescribe Jugoo al arrancar.\nreturn { apply = function() end }\n",
 }
@@ -238,11 +240,46 @@ def update_checkout() -> None:
             (HYPR_DIR / name).write_bytes(content)
 
 
+def jugoo_dir() -> Path:
+    """El checkout de Jugoo que usa la barra (lo apunta install_jugoo)."""
+    try:
+        line = (CONFIG_HOME / "aidycos" / "jugoo-source").read_text(encoding="utf-8").strip()
+    except OSError:
+        line = ""
+    return Path(line) if line else CONFIG_HOME / "jugoo"
+
+
+def jugoo_self_repair() -> None:
+    """Con un fork que trae shell/autorreparar.py, Jugoo crea sus archivos de hypr.
+
+    Los escribe con los valores del usuario (monitores.json, atajos, funciones de
+    juego, tema) y repone los snippets jugoo_*.lua que falten, sin pisar nada.
+    Lo que no cree (fork viejo o error) lo cubren después los OPTIONAL_MODULES.
+    """
+    root = jugoo_dir()
+    if not (root / "shell" / "autorreparar.py").is_file():
+        return
+    env = dict(os.environ, XDG_CONFIG_HOME=str(HYPR_DIR.parent))
+    env["PYTHONPATH"] = str(root) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", "from shell.autorreparar import reparar_hypr; reparar_hypr(recargar=False)"],
+            cwd=root, env=env, check=False, capture_output=True, text=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log(f"aviso: la autorreparación de Jugoo no terminó ({error})")
+        return
+    for line in (done.stdout + done.stderr).splitlines():
+        if line.strip():
+            log(line.strip())
+
+
 def apply_compat() -> None:
     """Optional modules and compat patches for the installed Hyprland."""
     if DRY_RUN:
         log("(prueba) módulos opcionales y parches de compatibilidad")
         return
+    jugoo_self_repair()
     for name, text in OPTIONAL_MODULES.items():
         path = HYPR_DIR / name
         if not path.exists():

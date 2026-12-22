@@ -140,7 +140,8 @@ class CompatTests(unittest.TestCase):
                 self.assertNotIn("carlosjgo", idle)
                 self.assertIn("hl.get_loaded_plugins and", (hypr / "config" / "hyprfocus.lua").read_text())
                 # Hyprland shows an error for each missing one, even under pcall.
-                for name in ("local", "local_variables", "jugoo_atajos", "jugoo_monitores", "jugoo_theme_generated"):
+                for name in ("local", "local_variables", "jugoo_atajos", "jugoo_monitores", "jugoo_juegos",
+                             "jugoo_theme_generated"):
                     self.assertTrue((hypr / "config" / f"{name}.lua").is_file(), name)
                 self.assertIn("apply", (hypr / "config" / "jugoo_theme_generated.lua").read_text())
 
@@ -160,6 +161,31 @@ class CompatTests(unittest.TestCase):
             self.assertIn("hl.get_loaded_plugins and", (hypr / "config" / "hyprfocus.lua").read_text())
             # Neither the compat patch nor Jugoo's hypridle count as local changes.
             self.assertEqual(list((root / "home" / ".config").glob("hypr.aidycos-cambios-*")), [])
+
+    def test_compat_lets_jugoo_write_its_own_files_first(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_home = root / ".config"
+            hypr = config_home / "hypr"
+            (hypr / "config").mkdir(parents=True)
+            jugoo = root / "jugoo"
+            (jugoo / "shell").mkdir(parents=True)
+            (jugoo / "shell" / "__init__.py").write_text("", encoding="utf-8")
+            # Stand-in for the fork's module: writes the real value, not the placeholder.
+            (jugoo / "shell" / "autorreparar.py").write_text(
+                "import os, pathlib\n"
+                "def reparar_hypr(recargar=True):\n"
+                "    assert recargar is False\n"
+                "    path = pathlib.Path(os.environ['XDG_CONFIG_HOME']) / 'hypr/config/jugoo_juegos.lua'\n"
+                "    path.write_text('return { enabled = false }\\n')\n",
+                encoding="utf-8")
+            (config_home / "aidycos").mkdir()
+            (config_home / "aidycos" / "jugoo-source").write_text(f"{jugoo}\n", encoding="utf-8")
+            with unittest.mock.patch.multiple(apply_hypr_config, HYPR_DIR=hypr, HOME=root,
+                                              CONFIG_HOME=config_home, DRY_RUN=False):
+                apply_hypr_config.apply_compat()
+            self.assertEqual((hypr / "config" / "jugoo_juegos.lua").read_text(), "return { enabled = false }\n")
+            self.assertTrue((hypr / "config" / "jugoo_monitores.lua").is_file())
 
     def test_symlinked_config_becomes_a_real_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
