@@ -1,0 +1,58 @@
+[Unit]
+Description=AidyC Print — servicio de impresión de AidyCOS
+Documentation=file://@DOCDIR@/README.md
+# Funciona sin sesión de usuario. CUPS puede arrancar después: los trabajos
+# esperan en la cola de AidyC Print y se reintentan.
+After=cups.service cups.socket
+Wants=cups.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=aidyc-print
+Group=aidyc-print
+ExecStart=@BINDIR@/aidyc-print serve
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+StateDirectory=aidyc-print
+StateDirectoryMode=0750
+RuntimeDirectory=aidyc-print
+RuntimeDirectoryMode=0750
+ConfigurationDirectory=aidyc-print
+ConfigurationDirectoryMode=0755
+UMask=0027
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Recursos: pensado para equipos de 8 GB. Uso medido: ~33 MB, 0 % de CPU en reposo.
+MemoryHigh=64M
+MemoryMax=128M
+TasksMax=64
+
+# Endurecimiento: sin root, sin acceso a /home ni a dispositivos.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

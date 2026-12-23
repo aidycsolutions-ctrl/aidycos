@@ -1,0 +1,9 @@
+name = "aidyc-print"
+description = "AidyC Print: servicio de impresión local y en red (CUPS)"
+
+[packages]
+apt = [
+  "cups",
+  "cups-client",
+  "python3-cups",
+]

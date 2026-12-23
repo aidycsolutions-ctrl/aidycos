@@ -1,0 +1,29 @@
+# /etc/aidyc-print/config.toml — todo es opcional; sin este archivo se usan
+# los valores por defecto. Tras cambiarlo: sudo systemctl restart aidyc-print
+
+# Nombre visible del equipo en la red (por defecto, el hostname).
+# display_name = "CAJA PRINCIPAL"
+
+[limits]
+# max_document_mb = 20
+# max_escpos_kb = 1024
+
+# Un trabajo que no llega a la impresora en este plazo pasa a EXPIRADO.
+# Nunca se borra: queda en el historial y se puede reenviar a mano.
+[expiry_hours]
+# ticket = 2
+# comanda = 2
+# factura = 24
+# documento = 24
+
+[spool]
+# Días que se guarda el documento de un trabajo expirado, cancelado o con
+# error para poder reenviarlo. El registro del trabajo no se borra.
+# retention_days = 7
+
+# Ajustes por cola CUPS. AidyC Print detecta solo las colas raw de tickets
+# (como «Tickets»); esto solo hace falta si la detección falla.
+# [printers.Tickets]
+# escpos = true
+# width_mm = 58        # 58 u 80
+# codepage = "cp850"   # cp437, cp850, cp858, cp1252
