@@ -34,6 +34,7 @@ Vista previa del perfil AidyCOS para Debian 13:
   * Verificar fuentes oficiales de Debian y añadir trixie-backports si faltan paquetes.
   * Instalar el conjunto de paquetes del perfil Hyprland/SDDM/Wayland/Jugoo.
   * Instalar AidyC Explorer con Nemo, su icono en GTK y la acción segura para etiquetar USB.
+  * Instalar y activar AidyC Print (servicio de impresión; no cambia las colas de CUPS).
   * Instalar la CLI AidyCOS y Jugoo (en ~/.config/jugoo) para el usuario actual.
   * Llevar a ~/.config/jugoo las instalaciones de Jugoo en /opt/aidyc/jugoo y quitar la copia duplicada.
   * Configurar el comprobador diario de actualizaciones de AidyCOS, con confirmación antes de aplicar.
@@ -1036,6 +1037,20 @@ if [[ -f "${ROOT}/scripts/apply-escpos-printer.py" ]]; then
   if ! python3 "${ROOT}/scripts/apply-escpos-printer.py"; then
     echo "Aviso: no se pudo preparar la cola raw del cajón (Tickets)." >&2
   fi
+fi
+# AidyC Print: servicio de impresión de AidyCOS (usuario de sistema aidyc-print).
+# Solo lee CUPS y envía trabajos: no toca Tickets, el papel ni el cajón.
+# Si falla, el perfil sigue; conserva configuración e historial al actualizar.
+apt_install_missing cups cups-client python3-cups
+aidyc_print_group_before=0
+if id -nG "${USER}" 2>/dev/null | tr ' ' '\n' | grep -qx aidyc-print; then
+  aidyc_print_group_before=1
+fi
+if ! bash "${ROOT}/scripts/install-aidyc-print.sh" --user "${USER}"; then
+  echo "Aviso: AidyC Print no quedó activo. Revisa: journalctl -u aidyc-print -n 50" >&2
+fi
+if [[ "${aidyc_print_group_before}" == 0 ]] && getent group aidyc-print >/dev/null 2>&1; then
+  aidycos_pide sesion "permiso para usar AidyC Print"
 fi
 # Keep Synaptic/Flatpak available on older profiles that predate the module list.
 if ! command -v synaptic >/dev/null 2>&1; then

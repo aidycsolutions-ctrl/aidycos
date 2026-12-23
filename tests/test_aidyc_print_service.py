@@ -160,11 +160,53 @@ class CompatibilityTests(unittest.TestCase):
             code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
             self.assertIsNone(self.FORBIDDEN_TOOLS.search(code), name)
 
-    def test_existing_printing_files_are_untouched_by_profile_installer(self) -> None:
-        # Fase 1: el instalador del perfil todavía no llama a AidyC Print.
+    def test_profile_installs_aidyc_print_without_failing_on_error(self) -> None:
         profile = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
-        self.assertNotIn("install-aidyc-print", profile)
+        call = 'if ! bash "${ROOT}/scripts/install-aidyc-print.sh" --user "${USER}"; then'
+        self.assertIn(call, profile, "un fallo de AidyC Print no debe detener la actualización")
+        self.assertIn("apt_install_missing cups cups-client python3-cups", profile)
+        # Va después de preparar la cola Tickets, que no se toca.
+        self.assertLess(profile.index("apply-escpos-printer.py\"; then"), profile.index(call))
 
+    def test_update_downloads_aidyc_print_packages_first(self) -> None:
+        lib = ROOT / "scripts" / "lib-actualizar.sh"
+        out = subprocess.run(
+            ["bash", "-c", f"source '{lib}'; printf '%s\\n' \"${{AIDYCOS_APT_PERFIL[@]}}\""],
+            capture_output=True, text=True, check=True,
+        ).stdout.split()
+        for package in ("cups", "cups-client", "python3-cups"):
+            self.assertIn(package, out)
+
+    def test_profile_uninstall_removes_program_but_keeps_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home/testuser"
+            home.mkdir(parents=True)
+            files = {
+                "usr/local/lib/systemd/system/aidyc-print.service": "[Unit]\n",
+                "usr/local/bin/aidyc-print": "#!/bin/sh\n",
+                "usr/local/lib/aidyc-print/aidyc_print/engine.py": "#\n",
+                "usr/local/share/aidyc-print/config.toml.example": "#\n",
+                "usr/local/share/doc/aidyc-print/README.md": "#\n",
+                "etc/aidyc-print/config.toml": 'display_name = "CAJA"\n',
+                "var/lib/aidyc-print/aidyc-print.db": "historial",
+            }
+            for rel, text in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            env = dict(os.environ, AIDYCOS_SYSROOT=str(root), HOME=str(home))
+            env.pop("XDG_CONFIG_HOME", None)
+            env.pop("XDG_DATA_HOME", None)
+            result = subprocess.run(
+                ["bash", str(ROOT / "scripts" / "uninstall-debian-profile.sh"), "--yes", "--no-reboot"],
+                capture_output=True, text=True, env=env, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for rel in list(files)[:5]:
+                self.assertFalse((root / rel).exists(), rel)
+            self.assertTrue((root / "etc/aidyc-print/config.toml").is_file())
+            self.assertEqual((root / "var/lib/aidyc-print/aidyc-print.db").read_text(), "historial")
 
 if __name__ == "__main__":
     unittest.main()

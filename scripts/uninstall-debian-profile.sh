@@ -188,6 +188,7 @@ Vista previa: quitar perfil AidyCOS
   * Restaurar GRUB (/etc/default/grub.aidycos-backup) y quitar splash Plymouth AidyCOS.
   * Restaurar /etc/network/interfaces* desde respaldos y quitar drop-ins NM de AidyCOS.
   * Quitar Jugoo/AidyChat/AidyShip del perfil, lanzadores y /usr/local/bin/aidycos-*.
+  * Quitar el servicio AidyC Print (conserva su configuración e historial).
   * Restaurar o limpiar ajustes Hyprland tocados por AidyCOS.
   * Quitar fuentes APT aidycos-*.sources si las añadió el perfil.
   * Conservar datos de usuario; por defecto no hace apt remove de paquetes.
@@ -715,6 +716,23 @@ remove_misc_system() {
   fi
 }
 
+# AidyC Print: se quita el programa y se conservan /etc/aidyc-print y
+# /var/lib/aidyc-print (configuración e historial). Va aquí y no llamando a
+# uninstall-aidyc-print.sh porque este script corre desde /usr/local/bin.
+remove_aidyc_print() {
+  if [[ -z "${SYSROOT}" && "${DRY_RUN}" != 1 ]]; then
+    run_root systemctl disable --now aidyc-print.service >/dev/null 2>&1 || true
+  fi
+  remove_path "$(sys /usr/local/lib/systemd/system/aidyc-print.service)"
+  remove_path "$(sys /usr/local/bin/aidyc-print)"
+  remove_path "$(sys /usr/local/lib/aidyc-print)"
+  remove_path "$(sys /usr/local/share/aidyc-print)"
+  remove_path "$(sys /usr/local/share/doc/aidyc-print)"
+  if [[ -z "${SYSROOT}" && "${DRY_RUN}" != 1 ]]; then
+    run_root systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+}
+
 maybe_remove_packages() {
   if [[ "${REMOVE_PACKAGES}" != 1 ]]; then
     return 0
@@ -781,6 +799,7 @@ restore_or_remove_jugoo
 restore_hyprland_user
 remove_user_bits
 remove_apt_sources
+remove_aidyc_print
 remove_misc_system
 
 if [[ -z "${SYSROOT}" ]]; then

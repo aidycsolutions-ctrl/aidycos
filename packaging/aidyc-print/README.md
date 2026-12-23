@@ -119,7 +119,9 @@ scripts/uninstall-aidyc-print.sh --purge  # borra también configuración e hist
 ```
 
 `--destdir DIR` solo copia archivos: es lo que usaría un futuro `.deb`.
-Todavía no lo llama el instalador del perfil (se integrará en la Fase 7).
+El instalador del perfil (`install-debian-profile.sh`) lo llama en cada instalación y
+actualización de AidyCOS; si falla, avisa y el perfil sigue. `aidycos-uninstall` lo
+quita conservando configuración e historial.
 
 | Ruta | Contenido |
 |---|---|

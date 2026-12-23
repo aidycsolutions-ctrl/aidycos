@@ -33,7 +33,9 @@ Revisado sobre `main` en `209631e`.
 Implementada en `packaging/aidyc-print/` (ver su `README.md`), pendiente de aprobación:
 cola SQLite, motor CUPS (pycups), ESC/POS, API local por socket, biblioteca
 `aidyc_print`, CLI, unidad systemd, `sysusers.d` e instalador con `--destdir`.
-Todavía no lo llama el instalador del perfil (Fase 7).
+Desde el 2026-12-23, por decisión del usuario, el instalador del perfil ya lo instala y
+activa en cada instalación y actualización (adelanto de la Fase 7). Un fallo de AidyC
+Print solo deja un aviso: no detiene la actualización.
 
 Decisiones tomadas durante la implementación:
 
