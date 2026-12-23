@@ -247,6 +247,14 @@ def _apply_active_window_icons() -> None:
             button.set_always_show_image(True)
         paint(image, icon_name, 12)
 
+    # Rustica replaced Strawberry as Jugoo's player; older checkouts keep the
+    # previous name. Without either, the bar still works and shows "play".
+    is_bar_player = (
+        getattr(active_window, "is_rustica_player", None)
+        or getattr(active_window, "is_strawberry_player", None)
+        or (lambda _player: False)
+    )
+
     original_make = active_window.ActiveWindowWidget._make_transport_button
 
     def _make_transport_button(self, label: str, tooltip: str) -> Gtk.Button:
@@ -267,7 +275,7 @@ def _apply_active_window_icons() -> None:
         active = self._media_snapshot.active
         playing = (
             active is not None
-            and active_window.is_strawberry_player(active)
+            and is_bar_player(active)
             and active.status == "playing"
         )
         _set_button_icon(
