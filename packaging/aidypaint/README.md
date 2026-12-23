@@ -17,17 +17,23 @@ Editor de dibujo de AidyCOS con capas (estilo edición Photoshop ligera).
   al rojo. Incluye «Hazlo por mí», «Saltar», «Atrás», 🧲 imán (acomoda la pieza si se acercan) y
   modo para colorear (solo contornos, luego el cubo de pintura).
 - **Animación** (botón 🎞️ en la cabecera o menú «Animación»): simulador de movimiento.
-  - *Ver*: arrastra varias imágenes (o una carpeta) a la ventana, usa «➕ Añadir imágenes…»,
-    corta una «🧩 Tira de sprites» en filas × columnas, o abre un GIF animado. Se ordenan por
-    nombre (frame2 antes que frame10).
-  - *Crear*: dibuja en el lienzo y pulsa «🖌️ Añadir el lienzo»; cambia un poco el dibujo y
-    vuelve a añadirlo. «✏️ Editar en el lienzo» lleva un fotograma al lienzo y
-    «⬅️ Guardar del lienzo» lo devuelve. 🧅 Papel cebolla muestra el fotograma anterior
-    transparente, en la vista previa y sobre el lienzo.
+  - *Crear*: pulsa 🎞️ y tu dibujo pasa a ser el fotograma 1; aparece la barra de fotogramas
+    sobre el lienzo. «➕ Nuevo fotograma» guarda el dibujo y abre el siguiente: con
+    «Copiar dibujo» empieza con una copia (solo cambias lo que se mueve); sin él empieza en
+    blanco con 🧅 papel cebolla para calcar. ◀ ▶, las miniaturas o RePág/AvPág cambian de
+    fotograma y **cada fotograma se guarda solo**. Deshacer no cruza de un fotograma a otro.
+  - *Ver*: «▶ Ver animación» abre la ventana de reproducción (flotante). Ahí también se
+    arrastran imágenes o carpetas, «➕ Añadir imágenes…», «🧩 Tira de sprites» (filas × columnas)
+    o un GIF animado; se ordenan por nombre (frame2 antes que frame10). «✏️ Dibujar este» lleva
+    cualquier fotograma al lienzo.
   - Velocidad 1–30 fps, modos repetir / ida y vuelta / una vez, «Pausa ×N» por fotograma,
-    teclas espacio, ←, →, Inicio, Fin y Supr.
+    teclas espacio, ←, →, Inicio, Fin y Supr en la ventana de reproducción.
   - Exporta PNG numerados, hoja de sprites PNG o GIF animado (este necesita `python3-pil`).
+    Al salir avisa si la animación no se ha exportado.
   - Las imágenes de más de 1280 px se reducen al importarlas para no llenar la RAM.
+- AidyPaint usa siempre su tema claro (aunque el sistema esté en oscuro) y en Hyprland la
+  ventana es opaca (`config/aidycos.lua`), para ver los colores tal cual. Las columnas de
+  herramientas y opciones tienen scroll, así la paleta se ve también en pantallas de 768 px.
 
 ```bash
 aidypaint

@@ -157,6 +157,39 @@ class AnimationModelTests(unittest.TestCase):
                 self.assertGreater(b, 200)
                 self.assertLess(r, 60)
 
+    def test_dirty_until_exported_and_index_of(self) -> None:
+        model = AnimationModel()
+        self.assertFalse(model.dirty)
+        model.add(solid(8, 8, RED))
+        model.add(solid(8, 8, GREEN))
+        self.assertTrue(model.dirty)
+        frame = model.frames[1]
+        model.move(-1)
+        self.assertEqual(model.index_of(frame), 0)
+        self.assertIsNone(model.index_of(None))
+        with tempfile.TemporaryDirectory() as tmp:
+            model.export_png_sequence(Path(tmp))
+        self.assertFalse(model.dirty)
+        model.select(1)
+        self.assertFalse(model.dirty)
+        model.set_hold(2)
+        self.assertTrue(model.dirty)
+        model.clear()
+        self.assertFalse(model.dirty)
+
+    def test_canvas_reset_history(self) -> None:
+        from aidypaint.canvas import CanvasModel, PaintColor, Tool
+
+        canvas = CanvasModel(width=16, height=16)
+        canvas.tool = Tool.BRUSH
+        canvas.color = PaintColor.from_hex("#000000")
+        canvas.begin_stroke(4, 4)
+        canvas.end_stroke(4, 4)
+        self.assertTrue(canvas.can_undo())
+        canvas.reset_history()
+        self.assertFalse(canvas.can_undo())
+        self.assertFalse(canvas.can_redo())
+
     def test_helpers(self) -> None:
         self.assertEqual(fit_size(100, 50), (100, 50))
         self.assertEqual(fit_size(2560, 1280), (1280, 640))

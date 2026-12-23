@@ -1,11 +1,14 @@
 """Ventana «Animación» de AidyPaint: simulador de movimiento con varias imágenes.
 
 La lógica (orden, pausas, exportar) está en ``animation.py``; aquí solo va la
-ventana GTK. La ventana principal (``host``) ofrece tres cosas:
+ventana GTK. La lista de fotogramas es de la ventana principal (``host``),
+que también dibuja la barra de animación sobre el lienzo; esta ventana sirve
+para ver la animación, importar imágenes y exportar. El host ofrece:
 
-* ``animation_canvas_surface()`` → copia del dibujo actual del lienzo.
-* ``animation_open_in_canvas(surface, name)`` → pone un fotograma en el lienzo.
-* ``set_canvas_onion(surface | None)`` → papel cebolla sobre el lienzo.
+* ``anim`` → el ``AnimationModel`` compartido.
+* ``anim_editing_frame()`` → el fotograma que está ahora en el lienzo.
+* ``anim_edit(index)`` → dibujar ese fotograma en el lienzo.
+* ``anim_add_canvas()`` → el dibujo del lienzo como fotograma nuevo.
 """
 
 from __future__ import annotations
@@ -25,10 +28,10 @@ from .animation import (  # noqa: E402
     FPS_MAX,
     FPS_MIN,
     HOLD_MAX,
+    MAX_FRAME_SIDE,
     MODES,
     AnimationModel,
     Frame,
-    clone_surface,
     fit_size,
     gif_supported,
     load_gif_frames,
@@ -45,11 +48,13 @@ _css_installed = False
 
 
 class AnimationHost(Protocol):
-    def animation_canvas_surface(self) -> cairo.ImageSurface: ...
+    anim: AnimationModel
 
-    def animation_open_in_canvas(self, surface: cairo.ImageSurface, name: str) -> bool: ...
+    def anim_editing_frame(self) -> Frame | None: ...
 
-    def set_canvas_onion(self, surface: cairo.ImageSurface | None) -> None: ...
+    def anim_edit(self, index: int) -> None: ...
+
+    def anim_add_canvas(self) -> None: ...
 
 
 def _install_css() -> None:
@@ -74,9 +79,14 @@ def _install_css() -> None:
     _css_installed = True
 
 
-def surface_from_pixbuf_fast(pixbuf: GdkPixbuf.Pixbuf) -> cairo.ImageSurface:
-    """Pixbuf → superficie cairo usando GDK (en C, sin bucles de Python)."""
-    width, height = fit_size(pixbuf.get_width(), pixbuf.get_height())
+def surface_from_pixbuf_fast(pixbuf: GdkPixbuf.Pixbuf, max_side: int | None = MAX_FRAME_SIDE) -> cairo.ImageSurface:
+    """Pixbuf → superficie cairo usando GDK (en C, sin bucles de Python).
+
+    ``max_side`` reduce las imágenes grandes; ``None`` las deja como están.
+    """
+    width, height = pixbuf.get_width(), pixbuf.get_height()
+    if max_side is not None:
+        width, height = fit_size(width, height, max_side)
     if (width, height) != (pixbuf.get_width(), pixbuf.get_height()):
         pixbuf = pixbuf.scale_simple(width, height, GdkPixbuf.InterpType.BILINEAR)
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
@@ -101,9 +111,9 @@ class AnimatorWindow(Gtk.Window):
         super().__init__(title="AidyPaint — Animación")
         _install_css()
         self.host = host
-        self.model = AnimationModel()
+        self.model = host.anim
         self.model.changed_callbacks.append(self._on_model_changed)
-        self.set_default_size(900, 640)
+        self.set_default_size(900, 620)
         self.get_style_context().add_class("aidypaint")
         if parent is not None:
             self.set_transient_for(parent)
@@ -111,9 +121,6 @@ class AnimatorWindow(Gtk.Window):
         self._timer: int | None = None
         self._position = 0
         self._thumb_buttons: list[Gtk.Button] = []
-        # Fotograma que está ahora en el lienzo (por identidad, no por índice:
-        # el índice cambia al reordenar).
-        self._editing: Frame | None = None
         self._last_dir: Path | None = None
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -220,13 +227,7 @@ class AnimatorWindow(Gtk.Window):
             self.frame_buttons.append(button)
             bar.pack_start(button, False, False, 0)
 
-        add(_soft_button("✏️ Editar en el lienzo", "Lleva este fotograma al lienzo para dibujarlo", self._edit_in_canvas))
-        self.save_back_button = _soft_button(
-            "⬅️ Guardar del lienzo",
-            "Reemplaza el fotograma que estás editando con lo que hay en el lienzo",
-            self._save_from_canvas,
-        )
-        add(self.save_back_button)
+        add(_soft_button("✏️ Dibujar este", "Lleva este fotograma al lienzo para dibujarlo (se guarda solo)", self._edit_in_canvas))
         add(_soft_button("⧉ Duplicar", "Copia este fotograma justo después", lambda: self.model.duplicate()))
         add(_soft_button("◀ Mover", "Mueve el fotograma a la izquierda", lambda: self.model.move(-1)))
         add(_soft_button("Mover ▶", "Mueve el fotograma a la derecha", lambda: self.model.move(1)))
@@ -299,9 +300,13 @@ class AnimatorWindow(Gtk.Window):
     # ── estado y dibujo ──────────────────────────────────────────────────
 
     def _on_model_changed(self) -> None:
+        if self.playing:
+            return
         self._rebuild_strip()
         self._refresh()
-        self._update_canvas_onion()
+        self.onion_check.handler_block_by_func(self._on_onion_toggled)
+        self.onion_check.set_active(self.model.onion)
+        self.onion_check.handler_unblock_by_func(self._on_onion_toggled)
 
     def _refresh(self) -> None:
         count = len(self.model)
@@ -312,7 +317,6 @@ class AnimatorWindow(Gtk.Window):
             widget.set_sensitive(has)
         self.play_button.set_sensitive(count > 1)
         self.export_button.set_sensitive(has)
-        self.save_back_button.set_sensitive(self._editing_index() is not None)
         if has:
             frame = self.model.frames[self.model.current]
             self.hold_spin.handler_block_by_func(self._on_hold_changed)
@@ -345,7 +349,7 @@ class AnimatorWindow(Gtk.Window):
             thumb.connect("draw", self._draw_thumb, i)
             column.pack_start(thumb, False, False, 0)
             text = f"{i + 1}" + (f"  ⏸×{frame.hold}" if frame.hold > 1 else "")
-            if frame is self._editing:
+            if frame is self.host.anim_editing_frame():
                 text += "  ✏️"
             label = Gtk.Label(label=text)
             label.get_style_context().add_class("anim-thumb-label")
@@ -403,11 +407,19 @@ class AnimatorWindow(Gtk.Window):
         self.play_button.set_label("⏸ Pausa")
 
     def stop(self) -> None:
-        if self._timer is not None:
+        was_playing = self._timer is not None
+        if was_playing:
             GLib.source_remove(self._timer)
             self._timer = None
+        self._after_play(was_playing)
+
+    def _after_play(self, was_playing: bool) -> None:
         self.play_button.set_label("▶ Reproducir")
-        self._refresh()
+        if was_playing:
+            # Durante la reproducción no se reconstruye la tira: ahora sí.
+            self._on_model_changed()
+        else:
+            self._refresh()
 
     def _start_timer(self) -> None:
         if self._timer is not None:
@@ -418,7 +430,7 @@ class AnimatorWindow(Gtk.Window):
         nxt = self.model.step_position(self._position)
         if nxt is None:
             self._timer = None
-            self.stop()
+            self._after_play(True)
             return False
         self._position = nxt
         order = self.model.playback_order()
@@ -459,57 +471,23 @@ class AnimatorWindow(Gtk.Window):
 
     def _on_onion_toggled(self, check: Gtk.CheckButton) -> None:
         self.model.onion = check.get_active()
-        self._update_canvas_onion()
-        self._refresh()
+        self.model.notify()
 
     def _on_hold_changed(self, spin: Gtk.SpinButton) -> None:
         self.model.set_hold(spin.get_value_as_int())
 
     # ── lienzo ───────────────────────────────────────────────────────────
 
-    def _editing_index(self) -> int | None:
-        if self._editing is None:
-            return None
-        for i, frame in enumerate(self.model.frames):
-            if frame is self._editing:
-                return i
-        return None
-
-    def _update_canvas_onion(self) -> None:
-        """En el lienzo se ve, transparente, el fotograma anterior al que editas."""
-        onion: cairo.ImageSurface | None = None
-        if self.model.onion and len(self.model):
-            idx = self._editing_index()
-            if idx is None:
-                # Dibujando uno nuevo: el último añadido es «el anterior».
-                onion = self.model.frames[-1].surface
-            elif idx > 0:
-                onion = self.model.frames[idx - 1].surface
-        self.host.set_canvas_onion(onion)
-
     def add_from_canvas(self) -> None:
         self.stop()
-        surface = self.host.animation_canvas_surface()
-        self._editing = None
-        self.model.add(surface, f"Dibujo {len(self.model) + 1}")
+        self.host.anim_add_canvas()
         self._scroll_thumb_into_view()
 
     def _edit_in_canvas(self) -> None:
         if not len(self.model):
             return
         self.stop()
-        frame = self.model.frames[self.model.current]
-        if not self.host.animation_open_in_canvas(clone_surface(frame.surface), frame.name):
-            return
-        self._editing = frame
-        self._on_model_changed()
-
-    def _save_from_canvas(self) -> None:
-        idx = self._editing_index()
-        if idx is None:
-            return
-        self.model.replace(self.host.animation_canvas_surface(), idx)
-        self.model.select(idx)
+        self.host.anim_edit(self.model.current)
 
     def _clear_all(self) -> None:
         if not len(self.model):
@@ -517,7 +495,6 @@ class AnimatorWindow(Gtk.Window):
         if not self._ask(f"¿Quitar los {len(self.model)} fotogramas?", "Vaciar"):
             return
         self.stop()
-        self._editing = None
         self.model.clear()
 
     # ── importar ─────────────────────────────────────────────────────────
@@ -758,14 +735,12 @@ class AnimatorWindow(Gtk.Window):
     def _on_delete(self, *_args) -> bool:
         # Se oculta, no se destruye: los fotogramas siguen ahí al volver.
         self.stop()
-        self.host.set_canvas_onion(None)
         self.hide()
         return True
 
     def present_animator(self) -> None:
         self.show_all()
-        self._refresh()
-        self._update_canvas_onion()
+        self._on_model_changed()
         self.present()
 
     def _on_key(self, _widget: Gtk.Widget, event: Gdk.EventKey) -> bool:

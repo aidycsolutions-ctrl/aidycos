@@ -323,6 +323,14 @@ function M.final()
     hl.window_rule({ name = "aidycos-aidyc-espacio-tk",
                      match = { class = "^(Toplevel|Tk|tk)$", title = "^AidyC($|\\s+\\d|\\s+-\\s|\\s+(Login|Bienvenido|Welcome))" },
                      workspace = "special:aidyc" })
+    -- AidyPaint: los colores tienen que verse tal cual, sin transparencia ni
+    -- desenfoque del fondo. La ventana de Animación flota para no robarle
+    -- medio escritorio al lienzo.
+    hl.window_rule({ name = "aidycos-aidypaint-opaco", match = { class = "^(aidypaint)$" },
+                     opacity = "1.0 override", no_blur = true })
+    hl.window_rule({ name = "aidycos-aidypaint-animacion",
+                     match = { class = "^(aidypaint)$", title = "^AidyPaint — Animación$" },
+                     float = true, size = { "900", "620" }, center = true })
     for _, title in ipairs({ "Control Center", "Phone Panel", "Phone Pairing", "AI Prompt" }) do
         hl.window_rule({
             name = "aidycos-" .. title:lower():gsub(" ", "-"),

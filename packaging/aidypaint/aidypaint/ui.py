@@ -14,8 +14,9 @@ import math  # noqa: E402
 
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
-from .animation import clone_surface
-from .animation_ui import AnimatorWindow
+from .animation import AnimationModel, Frame, clone_surface
+from .animation_ui import AnimatorWindow, surface_from_pixbuf_fast
+from .animation_ui import _install_css as _install_animation_css
 from .branding import apply_branding, load_logo_pixbuf
 from .canvas import PALETTE, TEXT_FONT_CSS, CanvasModel, PaintColor, Tool, render_guide_preview
 from .guide import GUIDE_TEMPLATES, GuideTemplate
@@ -131,11 +132,28 @@ def _install_style() -> None:
         window.aidypaint {{ background: {BG}; color: {INK}; }}
         window.aidypaint label {{ color: {INK}; }}
         .paint-header {{ background: {TEAL}; padding: 6px 10px; }}
-        .paint-header label {{ color: #ffffff; }}
+        window.aidypaint .paint-header label {{ color: #ffffff; }}
         menubar {{
             background: #f7f8f9;
             border-bottom: 1px solid #d5dbe0;
             padding: 0 4px;
+        }}
+        /* Menús desplegables y listas de opciones: fondo sólido y borde, para
+           que no se confundan con lo que hay detrás. */
+        menu, .menu, .context-menu {{
+            background-color: #ffffff;
+            border: 1px solid #b8c2c8;
+            border-radius: 6px;
+            padding: 4px 0;
+        }}
+        menu menuitem {{ padding: 6px 16px; color: {INK}; }}
+        menu menuitem label {{ color: {INK}; }}
+        menu menuitem:hover {{ background-color: #FFE9A8; }}
+        menu menuitem:disabled label {{ color: #9aa5ab; }}
+        menu separator {{ background-color: #dfe4e7; margin: 4px 0; }}
+        window.aidypaint entry, window.aidypaint spinbutton {{
+            background-color: #ffffff;
+            color: {INK};
         }}
         .paint-toolbox, .paint-options, .paint-layers {{
             background: {PANEL};
@@ -272,6 +290,25 @@ def _install_style() -> None:
         }}
         button.paint-guide-btn:hover {{ background: #FFF2C2; }}
         button.paint-guide-btn:disabled {{ opacity: 0.4; border-color: #d5dbe0; }}
+        .paint-anim {{
+            background: #E6F4FB;
+            border-bottom: 2px solid #9fd0e8;
+            padding: 6px 10px;
+        }}
+        .paint-anim label, .paint-anim checkbutton label {{ color: {INK}; }}
+        .paint-anim flowboxchild {{ padding: 0; background: transparent; }}
+        .paint-anim-title {{ font-size: 16px; color: {TEAL}; margin-right: 6px; }}
+        button.paint-anim-btn {{
+            background: #ffffff;
+            border: 1px solid #b8c9d2;
+            border-radius: 8px;
+            padding: 4px 10px;
+        }}
+        button.paint-anim-btn:hover {{ background: #FFF2C2; }}
+        button.paint-anim-btn:disabled {{ opacity: 0.4; }}
+        button.paint-anim-primary {{ background: {MINT}; border-color: #23b179; font-weight: 800; }}
+        button.paint-anim-primary:hover {{ background: #5fe6ab; }}
+        button.paint-anim-play {{ font-weight: 800; }}
         button.paint-guide-card {{
             background: #ffffff;
             background-image: none;
@@ -321,31 +358,6 @@ def _pixbuf_from_surface(surface: cairo.ImageSurface) -> GdkPixbuf.Pixbuf:
     )
 
 
-def _surface_from_pixbuf(pixbuf: GdkPixbuf.Pixbuf) -> cairo.ImageSurface:
-    if pixbuf.get_n_channels() != 4:
-        pixbuf = pixbuf.add_alpha(False, 0, 0, 0)
-    width = pixbuf.get_width()
-    height = pixbuf.get_height()
-    rowstride = pixbuf.get_rowstride()
-    pixels = bytes(pixbuf.get_pixels())
-    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
-    data = surface.get_data()
-    stride = surface.get_stride()
-    for y in range(height):
-        src_row = y * rowstride
-        dst_row = y * stride
-        for x in range(width):
-            i = src_row + x * 4
-            o = dst_row + x * 4
-            r, g, b, a = pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]
-            data[o] = b
-            data[o + 1] = g
-            data[o + 2] = r
-            data[o + 3] = a
-    surface.mark_dirty()
-    return surface
-
-
 class PaintWindow(Gtk.Window):
     def __init__(self, open_path: str | None = None) -> None:
         super().__init__(title="AidyPaint")
@@ -372,6 +384,13 @@ class PaintWindow(Gtk.Window):
         self._guide_colored_default = True
         self._animator: AnimatorWindow | None = None
         self._canvas_onion: cairo.ImageSurface | None = None
+        # Animación: la lista de fotogramas y cuál está ahora en el lienzo.
+        self.anim = AnimationModel()
+        self.anim.changed_callbacks.append(self._on_anim_changed)
+        self._anim_mode = False
+        self._anim_frame: Frame | None = None
+        self._anim_thumbs: list[Gtk.Button] = []
+        _install_animation_css()
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add(root)
@@ -380,10 +399,11 @@ class PaintWindow(Gtk.Window):
 
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         root.pack_start(body, True, True, 0)
-        body.pack_start(self._build_toolbox(), False, False, 0)
-        body.pack_start(self._build_options(), False, False, 0)
+        body.pack_start(self._vscroll(self._build_toolbox()), False, False, 0)
+        body.pack_start(self._vscroll(self._build_options()), False, False, 0)
         center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         center.pack_start(self._build_guide_bar(), False, False, 0)
+        center.pack_start(self._build_anim_bar(), False, False, 0)
         center.pack_start(self._build_canvas_area(), True, True, 0)
         body.pack_start(center, True, True, 0)
         body.pack_start(self._build_layers_panel(), False, False, 0)
@@ -399,6 +419,17 @@ class PaintWindow(Gtk.Window):
 
         if open_path:
             self._open_file(Path(open_path))
+
+    @staticmethod
+    def _vscroll(child: Gtk.Widget) -> Gtk.Widget:
+        """Columna con scroll vertical: en pantallas bajas (768 px) la ventana
+        puede encogerse y la paleta de colores de abajo sigue a la vista."""
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_width(True)
+        scroll.set_overlay_scrolling(True)
+        scroll.add(child)
+        return scroll
 
     def _build_header(self) -> Gtk.Box:
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -423,7 +454,7 @@ class PaintWindow(Gtk.Window):
         animate = Gtk.Button(label="🎞️ Animación")
         animate.get_style_context().add_class("paint-header-btn")
         animate.set_tooltip_text("Simulador de movimiento: junta varias imágenes y míralas animadas")
-        animate.connect("clicked", lambda *_: self._open_animator())
+        animate.connect("clicked", lambda *_: self._anim_start())
         header.pack_end(animate, False, False, 0)
         return header
 
@@ -520,8 +551,15 @@ class PaintWindow(Gtk.Window):
         add_menu(
             "Animación",
             [
-                ("Abrir simulador de animación", self._open_animator),
-                ("Añadir el dibujo como fotograma", self._add_canvas_to_animation),
+                ("Empezar / seguir animando", self._anim_start),
+                ("➕ Nuevo fotograma", lambda: self._anim_new()),
+                ("Fotograma anterior (RePág)", lambda: self._anim_step(-1)),
+                ("Fotograma siguiente (AvPág)", lambda: self._anim_step(1)),
+                ("-", lambda: None),
+                ("▶ Ver la animación…", self._anim_play),
+                ("Importar imágenes, sprites o GIF…", self._open_animator),
+                ("-", lambda: None),
+                ("Terminar de animar", self._anim_leave),
             ],
         )
         return bar
@@ -1046,6 +1084,7 @@ class PaintWindow(Gtk.Window):
 
     def _begin_guide(self, template: GuideTemplate, *, colored: bool | None = None, new_sheet: bool = True) -> None:
         self._commit_inline_text()
+        self._anim_leave()
         if new_sheet and not self._confirm_discard():
             return
         if colored is None:
@@ -1762,6 +1801,7 @@ class PaintWindow(Gtk.Window):
         return response == Gtk.ResponseType.ACCEPT
 
     def _new_document(self) -> None:
+        self._anim_leave()
         if not self._confirm_discard():
             return
         width, height = self._ask_size(self.model.width, self.model.height, title="Nuevo dibujo")
@@ -1891,8 +1931,9 @@ class PaintWindow(Gtk.Window):
         except Exception as exc:  # noqa: BLE001
             self._error(f"No se pudo abrir {path.name}: {exc}")
             return
+        self._anim_leave()
         self.model.stop_guide()
-        self.model.load_surface(_surface_from_pixbuf(pixbuf), path=str(path))
+        self.model.load_surface(surface_from_pixbuf_fast(pixbuf, max_side=None), path=str(path))
 
     def _save(self) -> None:
         if self.model.path:
@@ -2106,7 +2147,7 @@ class PaintWindow(Gtk.Window):
         clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
         pixbuf = clipboard.wait_for_image()
         if pixbuf is not None:
-            self.model.paste_surface(_surface_from_pixbuf(pixbuf))
+            self.model.paste_surface(surface_from_pixbuf_fast(pixbuf, max_side=None))
             return
         if self._clipboard_surface is not None:
             self.model.paste_surface(self._clipboard_surface)
@@ -2136,6 +2177,321 @@ class PaintWindow(Gtk.Window):
         dialog.destroy()
 
     # ── Animación ────────────────────────────────────────────────────────
+    #
+    # Flujo: «🎞️ Animación» convierte el dibujo en el fotograma 1 y muestra la
+    # barra de fotogramas sobre el lienzo. «➕ Nuevo fotograma» guarda el dibujo
+    # en su fotograma y abre el siguiente (copia o en blanco) con papel cebolla.
+    # Moverse entre fotogramas guarda solo: no hay que «traer» nada a mano.
+
+    def _build_anim_bar(self) -> Gtk.Widget:
+        self.anim_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.anim_bar.get_style_context().add_class("paint-anim")
+        self.anim_bar.set_no_show_all(True)
+
+        # Cuatro grupos dentro de un FlowBox: si cabe, todo en una fila; si la
+        # ventana es angosta (media pantalla) bajan a otra fila sin ensanchar
+        # la ventana ni tapar el panel de capas.
+        top = Gtk.FlowBox()
+        top.set_selection_mode(Gtk.SelectionMode.NONE)
+        top.set_homogeneous(False)
+        top.set_column_spacing(16)
+        top.set_row_spacing(4)
+        top.set_max_children_per_line(4)
+        nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        create = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        toggles = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        options = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+
+        self.anim_title = Gtk.Label(xalign=0)
+        self.anim_title.get_style_context().add_class("paint-anim-title")
+        nav.pack_start(self.anim_title, False, False, 0)
+
+        def button(label: str, tip: str, handler, *classes: str) -> Gtk.Button:
+            btn = Gtk.Button(label=label)
+            btn.get_style_context().add_class("paint-anim-btn")
+            for cls in classes:
+                btn.get_style_context().add_class(cls)
+            btn.set_tooltip_text(tip)
+            btn.connect("clicked", lambda *_: handler())
+            return btn
+
+        self.anim_prev_btn = button("◀", "Fotograma anterior (RePág). Tu dibujo se guarda solo.", lambda: self._anim_step(-1))
+        self.anim_next_btn = button("▶", "Fotograma siguiente (AvPág). Tu dibujo se guarda solo.", lambda: self._anim_step(1))
+        nav.pack_start(self.anim_prev_btn, False, False, 0)
+        nav.pack_start(self.anim_next_btn, False, False, 0)
+        create.pack_start(
+            button(
+                "➕ Nuevo fotograma",
+                "Guarda este dibujo y abre el siguiente fotograma para seguir la animación",
+                lambda: self._anim_new(),
+                "paint-anim-primary",
+            ),
+            False,
+            False,
+            0,
+        )
+        create.pack_start(
+            button("▶ Ver animación", "Reproducir todos los fotogramas", self._anim_play, "paint-anim-play"), False, False, 0
+        )
+
+        self.anim_copy_check = Gtk.CheckButton(label="Copiar dibujo")
+        self.anim_copy_check.set_active(True)
+        self.anim_copy_check.set_tooltip_text(
+            "Activado: el fotograma nuevo empieza con una copia de este dibujo (solo cambias lo que se mueve).\n"
+            "Desactivado: empieza en blanco y ves el anterior con papel cebolla para calcarlo."
+        )
+        toggles.pack_start(self.anim_copy_check, False, False, 0)
+        self.anim_onion_check = Gtk.CheckButton(label="🧅 Papel cebolla")
+        self.anim_onion_check.set_tooltip_text("Ver el fotograma anterior transparente encima del lienzo")
+        self.anim_onion_check.connect("toggled", self._on_anim_onion_toggled)
+        toggles.pack_start(self.anim_onion_check, False, False, 0)
+        options.pack_start(button("🗑", "Quitar este fotograma", self._anim_delete), False, False, 0)
+        options.pack_start(
+            button("💾 Guardar / abrir", "Exportar la animación (PNG, sprites, GIF) o importar imágenes", self._open_animator),
+            False,
+            False,
+            0,
+        )
+        options.pack_start(
+            button("✖ Terminar", "Dejar de animar (los fotogramas se quedan guardados)", self._anim_leave), False, False, 0
+        )
+        for group in (nav, create, toggles, options):
+            top.add(group)
+        for child in top.get_children():
+            child.set_can_focus(False)
+            child.set_halign(Gtk.Align.START)
+        self.anim_bar.pack_start(top, False, False, 0)
+
+        self.anim_strip_scroll = Gtk.ScrolledWindow()
+        self.anim_strip_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self.anim_strip_scroll.set_size_request(-1, 78)
+        self.anim_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.anim_strip_scroll.add(self.anim_strip)
+        self.anim_bar.pack_start(self.anim_strip_scroll, False, False, 0)
+        top.show_all()
+        self.anim_strip_scroll.show_all()
+        return self.anim_bar
+
+    def _anim_index(self) -> int | None:
+        return self.anim.index_of(self._anim_frame)
+
+    def anim_editing_frame(self) -> Frame | None:
+        return self._anim_frame if self._anim_mode else None
+
+    def _canvas_copy(self) -> cairo.ImageSurface:
+        self._commit_inline_text()
+        self.model.clear_selection()
+        return clone_surface(self.model.export_flat_surface())
+
+    def _anim_store(self) -> None:
+        """Guarda el lienzo en su fotograma si cambió."""
+        if not self._anim_mode:
+            return
+        self._commit_inline_text()
+        idx = self._anim_index()
+        if idx is None or not self.model.dirty:
+            return
+        self.anim.frames[idx].surface = self._canvas_copy()
+        self.anim.dirty = True
+        self.model.dirty = False
+
+    def _anim_show(self, index: int) -> None:
+        """Pone el fotograma ``index`` en el lienzo (sin guardar el actual)."""
+        frame = self.anim.frames[index]
+        self._anim_frame = frame
+        self.anim.current = index
+        self.model.stop_guide()
+        self.model.load_surface(clone_surface(frame.surface), path=None)
+        self.model.reset_history()
+        self.anim.notify()
+
+    def _anim_start(self) -> None:
+        self._commit_inline_text()
+        if self._anim_mode:
+            self._anim_play()
+            return
+        self.model.stop_guide()
+        if not len(self.anim):
+            self._anim_frame = self.anim.frames[self.anim.add(self._canvas_copy(), "Fotograma 1")]
+            self.model.dirty = False
+            self.model.reset_history()
+        else:
+            # Ya hay fotogramas (importados o de antes): seguir donde iban.
+            if not self._confirm_discard():
+                return
+            self._anim_mode = True
+            self._anim_show(self.anim.current)
+        self._anim_mode = True
+        self.anim_bar.show()
+        self.anim.notify()
+
+    def _anim_leave(self) -> None:
+        if not self._anim_mode:
+            return
+        self._anim_store()
+        self._anim_mode = False
+        self._anim_frame = None
+        self.anim_bar.hide()
+        self.anim.notify()
+
+    def _anim_step(self, delta: int) -> None:
+        if not self._anim_mode:
+            self._anim_start()
+            return
+        self._anim_goto((self._anim_index() or 0) + delta)
+
+    def _anim_goto(self, index: int) -> None:
+        if not self._anim_mode or not len(self.anim):
+            return
+        index = max(0, min(index, len(self.anim) - 1))
+        if index == self._anim_index():
+            return
+        self._anim_store()
+        self._anim_show(index)
+
+    def _anim_new(self) -> None:
+        if not self._anim_mode:
+            self._anim_start()
+        self._anim_store()
+        current = self._canvas_copy()
+        if self.anim_copy_check.get_active():
+            surface = current
+        else:
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, current.get_width(), current.get_height())
+            ctx = cairo.Context(surface)
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.paint()
+            surface.flush()
+            if not self.anim.onion:
+                # En blanco sin papel cebolla no se ve nada: encenderlo.
+                self.anim.onion = True
+        idx = self._anim_index()
+        new_index = self.anim.add(surface, f"Fotograma {len(self.anim) + 1}", index=(idx + 1) if idx is not None else None)
+        self._anim_show(new_index)
+
+    def anim_add_canvas(self) -> None:
+        """Desde la ventana de Animación: el lienzo como fotograma nuevo."""
+        if self._anim_mode:
+            self._anim_new()
+            return
+        self._anim_frame = self.anim.frames[self.anim.add(self._canvas_copy(), f"Fotograma {len(self.anim) + 1}")]
+        self.model.dirty = False
+        self.model.reset_history()
+        self._anim_mode = True
+        self.anim_bar.show()
+        self.anim.notify()
+
+    def anim_edit(self, index: int) -> None:
+        """Desde la ventana de Animación: dibujar ese fotograma."""
+        if not 0 <= index < len(self.anim):
+            return
+        if self._anim_mode:
+            self._anim_store()
+        elif not self._confirm_discard():
+            return
+        self._anim_mode = True
+        self.anim_bar.show()
+        self._anim_show(index)
+        self.present()
+
+    def _anim_delete(self) -> None:
+        idx = self._anim_index()
+        if idx is None:
+            return
+        if len(self.anim) == 1:
+            blank = cairo.ImageSurface(cairo.FORMAT_ARGB32, self.model.width, self.model.height)
+            ctx = cairo.Context(blank)
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.paint()
+            blank.flush()
+            self.anim.replace(blank, 0)
+            self._anim_show(0)
+            return
+        self._anim_frame = None
+        self.anim.remove(idx)
+        self._anim_show(min(idx, len(self.anim) - 1))
+
+    def _anim_play(self) -> None:
+        self._anim_store()
+        animator = self._ensure_animator()
+        animator.present_animator()
+        if len(self.anim) > 1:
+            animator.play()
+
+    def _on_anim_onion_toggled(self, check: Gtk.CheckButton) -> None:
+        self.anim.onion = check.get_active()
+        self.anim.notify()
+
+    def _on_anim_changed(self) -> None:
+        if self._anim_mode and len(self.anim) and self._anim_index() is None:
+            # Quitaron (desde la otra ventana) el fotograma que estaba en el lienzo.
+            self._anim_show(self.anim.current)
+            return
+        if self._anim_mode and not len(self.anim):
+            self._anim_mode = False
+            self._anim_frame = None
+            self.anim_bar.hide()
+        idx = self._anim_index()
+        onion = None
+        if self._anim_mode and self.anim.onion and idx:
+            onion = self.anim.frames[idx - 1].surface
+        self._canvas_onion = onion
+        self.drawing.queue_draw()
+        if not self._anim_mode:
+            return
+        count = len(self.anim)
+        self.anim_title.set_markup(f"🎞️ <b>Fotograma {(idx or 0) + 1}</b> de {count}")
+        self.anim_prev_btn.set_sensitive(bool(idx))
+        self.anim_next_btn.set_sensitive(idx is not None and idx < count - 1)
+        self.anim_onion_check.handler_block_by_func(self._on_anim_onion_toggled)
+        self.anim_onion_check.set_active(self.anim.onion)
+        self.anim_onion_check.handler_unblock_by_func(self._on_anim_onion_toggled)
+        self._rebuild_anim_strip(idx)
+
+    def _rebuild_anim_strip(self, active: int | None) -> None:
+        for child in self.anim_strip.get_children():
+            self.anim_strip.remove(child)
+            child.destroy()
+        self._anim_thumbs = []
+        for i, frame in enumerate(self.anim.frames):
+            btn = Gtk.Button()
+            btn.get_style_context().add_class("anim-thumb")
+            if i == active:
+                btn.get_style_context().add_class("active")
+            btn.set_tooltip_text(f"{frame.name} — clic para dibujarlo")
+            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            thumb = Gtk.DrawingArea()
+            thumb.set_size_request(64, 48)
+            thumb.connect(
+                "draw",
+                lambda w, ctx, k=i: (
+                    self.anim.render(ctx, w.get_allocated_width(), w.get_allocated_height(), k, onion=False)
+                    if k < len(self.anim)
+                    else None,
+                    False,
+                )[1],
+            )
+            column.pack_start(thumb, False, False, 0)
+            label = Gtk.Label(label=str(i + 1))
+            label.get_style_context().add_class("anim-thumb-label")
+            column.pack_start(label, False, False, 0)
+            btn.add(column)
+            btn.connect("clicked", lambda _b, k=i: self._anim_goto(k))
+            self.anim_strip.pack_start(btn, False, False, 0)
+            self._anim_thumbs.append(btn)
+        self.anim_strip.show_all()
+        if active is not None:
+            GLib.idle_add(self._scroll_anim_strip, active)
+
+    def _scroll_anim_strip(self, index: int) -> bool:
+        if index < len(self._anim_thumbs):
+            alloc = self._anim_thumbs[index].get_allocation()
+            adj = self.anim_strip_scroll.get_hadjustment()
+            if alloc.x < adj.get_value():
+                adj.set_value(alloc.x)
+            elif alloc.x + alloc.width > adj.get_value() + adj.get_page_size():
+                adj.set_value(alloc.x + alloc.width - adj.get_page_size())
+        return False
 
     def _ensure_animator(self) -> AnimatorWindow:
         if self._animator is None:
@@ -2144,31 +2500,28 @@ class PaintWindow(Gtk.Window):
 
     def _open_animator(self) -> None:
         self._commit_inline_text()
+        self._anim_store()
         self._ensure_animator().present_animator()
 
-    def _add_canvas_to_animation(self) -> None:
-        self._commit_inline_text()
-        animator = self._ensure_animator()
-        animator.add_from_canvas()
-        animator.present_animator()
-
-    def animation_canvas_surface(self) -> cairo.ImageSurface:
-        self._commit_inline_text()
-        self.model.clear_selection()
-        return clone_surface(self.model.export_flat_surface())
-
-    def animation_open_in_canvas(self, surface: cairo.ImageSurface, name: str) -> bool:
-        self._commit_inline_text()
-        if not self._confirm_discard():
-            return False
-        self.model.stop_guide()
-        self.model.load_surface(surface, path=None)
-        self.set_title(f"AidyPaint — {name}")
-        return True
-
-    def set_canvas_onion(self, surface: cairo.ImageSurface | None) -> None:
-        self._canvas_onion = surface
-        self.drawing.queue_draw()
+    def _confirm_quit(self) -> bool:
+        self._anim_store()
+        if self.anim.dirty and len(self.anim) > 1:
+            dialog = Gtk.MessageDialog(
+                transient_for=self,
+                modal=True,
+                message_type=Gtk.MessageType.QUESTION,
+                buttons=Gtk.ButtonsType.NONE,
+                text=f"La animación tiene {len(self.anim)} fotogramas sin exportar. ¿Salir de todas formas?",
+            )
+            dialog.format_secondary_text("Para guardarla: «💾 Importar / exportar» → Exportar.")
+            dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Salir sin guardar", Gtk.ResponseType.ACCEPT)
+            response = dialog.run()
+            dialog.destroy()
+            if response != Gtk.ResponseType.ACCEPT:
+                return False
+            return self._anim_mode or self._confirm_discard()
+        return self._confirm_discard()
 
     def _show_about(self) -> None:
         dialog = Gtk.MessageDialog(
@@ -2197,13 +2550,13 @@ class PaintWindow(Gtk.Window):
         dialog.destroy()
 
     def _request_quit(self) -> None:
-        if self._confirm_discard():
+        if self._confirm_quit():
             self.destroy()
             Gtk.main_quit()
 
     def _on_close(self, *_args) -> bool:
         self._commit_inline_text()
-        if self._confirm_discard():
+        if self._confirm_quit():
             Gtk.main_quit()
             return False
         return True
@@ -2270,10 +2623,29 @@ class PaintWindow(Gtk.Window):
         if ctrl and key == "e":
             self._extrude_dialog()
             return True
+        if self._anim_mode and not ctrl and key in {"page_up", "prior"}:
+            self._anim_step(-1)
+            return True
+        if self._anim_mode and not ctrl and key in {"page_down", "next"}:
+            self._anim_step(1)
+            return True
         return False
 
 
+def _force_light_theme() -> None:
+    """AidyPaint es claro por diseño: con el tema oscuro del sistema los campos
+    y los menús salían oscuros sobre fondo claro y no se distinguían."""
+    settings = Gtk.Settings.get_default()
+    if settings is None:
+        return
+    settings.set_property("gtk-application-prefer-dark-theme", False)
+    theme = settings.get_property("gtk-theme-name") or ""
+    if theme.lower().endswith("-dark") or theme.lower().endswith(":dark"):
+        settings.set_property("gtk-theme-name", "Adwaita")
+
+
 def run(open_path: str | None = None) -> int:
+    _force_light_theme()
     _install_style()
     apply_branding()
     window = PaintWindow(open_path=open_path)

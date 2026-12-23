@@ -802,6 +802,12 @@ class CanvasModel:
             self._undo.pop(0)
         self._redo.clear()
 
+    def reset_history(self) -> None:
+        """Olvida deshacer/rehacer (al cambiar de fotograma en la animación:
+        deshacer no debe traer el dibujo de otro fotograma)."""
+        self._undo.clear()
+        self._redo.clear()
+
     def can_undo(self) -> bool:
         return bool(self._undo)
 

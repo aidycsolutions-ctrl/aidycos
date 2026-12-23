@@ -118,11 +118,15 @@ class AnimationModel:
         self.fps = DEFAULT_FPS
         self.mode = MODE_LOOP
         self.onion = False
+        # Hay cambios sin exportar (para avisar al cerrar).
+        self.dirty = False
         self.changed_callbacks: list[Callable[[], None]] = []
 
     # ── avisos ───────────────────────────────────────────────────────────
 
-    def notify(self) -> None:
+    def notify(self, *, edited: bool = False) -> None:
+        if edited:
+            self.dirty = True
         for callback in list(self.changed_callbacks):
             callback()
 
@@ -146,7 +150,7 @@ class AnimationModel:
             index = max(0, index)
             self.frames.insert(index, frame)
         self.current = index
-        self.notify()
+        self.notify(edited=True)
         return index
 
     def add_many(self, items: list[tuple[cairo.ImageSurface, str]]) -> None:
@@ -155,7 +159,7 @@ class AnimationModel:
         for surface, name in items:
             self.frames.append(Frame(surface, name))
         self.current = len(self.frames) - len(items)
-        self.notify()
+        self.notify(edited=True)
 
     def duplicate(self, index: int | None = None) -> None:
         index = self.current if index is None else index
@@ -164,7 +168,7 @@ class AnimationModel:
         src = self.frames[index]
         self.frames.insert(index + 1, Frame(clone_surface(src.surface), src.name + " (copia)", src.hold))
         self.current = index + 1
-        self.notify()
+        self.notify(edited=True)
 
     def remove(self, index: int | None = None) -> None:
         index = self.current if index is None else index
@@ -173,11 +177,12 @@ class AnimationModel:
         del self.frames[index]
         self.current = index if index < len(self.frames) else index - 1
         self._clamp_current()
-        self.notify()
+        self.notify(edited=True)
 
     def clear(self) -> None:
         self.frames.clear()
         self.current = 0
+        self.dirty = False
         self.notify()
 
     def move(self, delta: int, index: int | None = None) -> None:
@@ -187,27 +192,36 @@ class AnimationModel:
             return
         self.frames[index], self.frames[target] = self.frames[target], self.frames[index]
         self.current = target
-        self.notify()
+        self.notify(edited=True)
 
     def reverse(self) -> None:
         self.frames.reverse()
         self.current = len(self.frames) - 1 - self.current
         self._clamp_current()
-        self.notify()
+        self.notify(edited=True)
 
     def replace(self, surface: cairo.ImageSurface, index: int | None = None) -> None:
         index = self.current if index is None else index
         if not 0 <= index < len(self.frames):
             return
         self.frames[index].surface = surface
-        self.notify()
+        self.notify(edited=True)
 
     def set_hold(self, hold: int, index: int | None = None) -> None:
         index = self.current if index is None else index
         if not 0 <= index < len(self.frames):
             return
         self.frames[index].hold = max(1, min(HOLD_MAX, int(hold)))
-        self.notify()
+        self.notify(edited=True)
+
+    def index_of(self, frame: Frame | None) -> int | None:
+        """Índice de un fotograma por identidad (el índice cambia al reordenar)."""
+        if frame is None:
+            return None
+        for i, item in enumerate(self.frames):
+            if item is frame:
+                return i
+        return None
 
     def select(self, index: int) -> None:
         if not self.frames:
@@ -338,6 +352,7 @@ class AnimationModel:
             path = folder / f"{prefix}_{i + 1:0{digits}d}.png"
             self.stage_surface(i).write_to_png(str(path))
             written.append(path)
+        self.dirty = False
         return written
 
     def export_spritesheet(self, path: Path, columns: int | None = None) -> tuple[int, int]:
@@ -358,6 +373,7 @@ class AnimationModel:
         sheet.flush()
         path.parent.mkdir(parents=True, exist_ok=True)
         sheet.write_to_png(str(path))
+        self.dirty = False
         return columns, rows
 
     def export_gif(self, path: Path) -> None:
@@ -395,6 +411,7 @@ class AnimationModel:
             disposal=2,
             optimize=False,
         )
+        self.dirty = False
 
 
 def gif_supported() -> bool:
