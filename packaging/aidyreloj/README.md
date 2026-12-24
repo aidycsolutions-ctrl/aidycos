@@ -10,6 +10,13 @@ Alarmas, cronómetro y temporizadores de AidyCOS.
 - Al sonar: aviso en la barra, sonido en bucle y botones *Detener* / *Posponer
   5 min*. Se calla solo a los 5 minutos.
 
+## En la barra Jugoo
+
+- Con un cronómetro o temporizador en marcha (o algo sonando) aparece un chip
+  junto al gato con la cuenta en vivo; en pausa se ve atenuado. Clic: abre el Reloj.
+- Clic en la **hora** del reloj de la barra (o clic derecho): abre el Reloj.
+  Clic en la **fecha**: calendario y tareas, como siempre.
+
 El estado vive en `~/.local/share/aidycos/reloj.json` con horas absolutas, así
 que un temporizador sigue contando aunque cierres la ventana.
 
