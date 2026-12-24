@@ -56,6 +56,8 @@ def main(argv: list[str]) -> int:
         bits.append("actualizadas=" + ",".join(result.updated))
     if result.skipped:
         bits.append("ya_listas=" + ",".join(result.skipped))
+    if getattr(result, "protected", ()):
+        bits.append("de_este_equipo=" + ",".join(result.protected))
     if result.default_set:
         bits.append("predeterminada=" + result.default_set)
     print(f"ok catalog={target}" + ((" " + " ".join(bits)) if bits else ""))

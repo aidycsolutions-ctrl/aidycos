@@ -301,6 +301,156 @@ class PrintersOverlayTests(unittest.TestCase):
                 recorded,
             )
 
+    def _apply_catalog_on(self, service, hostname, printers, entries):
+        """Apply a catalog on a fake PC; returns (result, needs_apply, lpadmin calls)."""
+        recorded: list[tuple[str, ...]] = []
+
+        def fake_run(argv, **_kwargs):
+            recorded.append(tuple(argv))
+
+            class Result:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            return Result()
+
+        snapshot = service.PrintersSnapshot(printers=tuple(printers), default_name="Tickets")
+        catalog = service.ShareCatalog(
+            printers=tuple(entries), source_host="CANDYCAJERO1.local", exported_at=""
+        )
+        saved = (
+            service.subprocess.run,
+            service.shutil.which,
+            service.os.access,
+            service.list_printers,
+            service.socket.gethostname,
+            service.load_share_catalog,
+            service.resolve_catalog_path,
+        )
+        service.subprocess.run = fake_run
+        service.shutil.which = lambda _name: None
+        service.os.access = lambda _path, _mode: True
+        service.list_printers = lambda: snapshot
+        service.socket.gethostname = lambda: hostname
+        service.load_share_catalog = lambda _path=None: catalog
+        service.resolve_catalog_path = lambda _path=None: Path("/nonexistent/shared-printers.json")
+        try:
+            needs = service.catalog_needs_apply()
+            result = service.import_share_catalog(catalog=catalog)
+        finally:
+            (
+                service.subprocess.run,
+                service.shutil.which,
+                service.os.access,
+                service.list_printers,
+                service.socket.gethostname,
+                service.load_share_catalog,
+                service.resolve_catalog_path,
+            ) = saved
+        lpadmin = [cmd for cmd in recorded if cmd and str(cmd[0]).endswith("lpadmin")]
+        return result, needs, lpadmin
+
+    def _printer(self, service, name, uri):
+        return service.PrinterInfo(
+            name=name, enabled=True, accepting=True, is_default=False,
+            state_text="idle", device_uri=uri,
+        )
+
+    def test_catalog_never_points_a_pc_at_itself(self) -> None:
+        """CANDYCAJERO1 comparte su XPRINTER USB y luego abre la página: no se toca."""
+        service = _load_service()
+        usb = "usb://YICHIP3121/POS-58%20Printer?serial=B120300001"
+        own = service.SharedPrinterEntry(
+            "XPRINTER", "ipp://CANDYCAJERO1.local/printers/XPRINTER", True, "cups-shared"
+        )
+        hp = service.SharedPrinterEntry(
+            "HP_Smart_Tank_WiFi", "ipp://HP644ED794640E.local:631/ipp/print"
+        )
+        result, needs, lpadmin = self._apply_catalog_on(
+            service,
+            "CANDYCAJERO1",
+            [self._printer(service, "XPRINTER", usb)],
+            [own, hp],
+        )
+        self.assertEqual(result.protected, ("XPRINTER",))
+        self.assertEqual(result.added, ("HP_Smart_Tank_WiFi",))
+        self.assertIsNone(result.default_set, "la predeterminada de este PC no cambia")
+        self.assertTrue(needs)  # por la HP, no por la XPRINTER
+        self.assertFalse(any("XPRINTER" in cmd for cmd in lpadmin), lpadmin)
+
+        # Solo su propia entrada: nada que aplicar, la página ni lo intenta.
+        result, needs, lpadmin = self._apply_catalog_on(
+            service, "candycajero1", [self._printer(service, "XPRINTER", usb)], [own]
+        )
+        self.assertFalse(needs)
+        self.assertEqual((result.protected, lpadmin), (("XPRINTER",), []))
+
+    def test_catalog_still_reaches_the_other_pcs(self) -> None:
+        service = _load_service()
+        own = service.SharedPrinterEntry(
+            "XPRINTER", "ipp://CANDYCAJERO1.local/printers/XPRINTER", True, "cups-shared"
+        )
+        result, needs, lpadmin = self._apply_catalog_on(service, "CAJA2", [], [own])
+        self.assertTrue(needs)
+        self.assertEqual(result.added, ("XPRINTER",))
+        self.assertEqual(result.default_set, "XPRINTER")
+        self.assertTrue(any("ipp://CANDYCAJERO1.local/printers/XPRINTER" in cmd for cmd in lpadmin))
+
+    def test_catalog_does_not_replace_a_usb_queue_of_another_pc(self) -> None:
+        """Otro PC con su propia térmica USB del mismo nombre la conserva."""
+        service = _load_service()
+        own = service.SharedPrinterEntry(
+            "XPRINTER", "ipp://CANDYCAJERO1.local/printers/XPRINTER", False, "cups-shared"
+        )
+        result, needs, lpadmin = self._apply_catalog_on(
+            service, "CAJA2", [self._printer(service, "XPRINTER", "usb://Otra/POS?serial=9")], [own]
+        )
+        self.assertFalse(needs)
+        self.assertEqual((result.protected, lpadmin), (("XPRINTER",), []))
+
+    def test_points_to_this_pc(self) -> None:
+        service = _load_service()
+        original = service.socket.gethostname
+        service.socket.gethostname = lambda: "CANDYCAJERO1"
+        try:
+            for uri in (
+                "ipp://CANDYCAJERO1.local/printers/XPRINTER",
+                "ipp://candycajero1.local.:631/printers/XPRINTER",
+                "ipps://CANDYCAJERO1/printers/XPRINTER",
+                "ipp://localhost:631/printers/XPRINTER",
+                "dnssd://XPRINTER%20%40%20CANDYCAJERO1._ipp._tcp.local/cups?uuid=1",
+            ):
+                self.assertTrue(service.points_to_this_pc(uri), uri)
+            for uri in (
+                "ipp://YurlePC.local/printers/Tickets",
+                "dnssd://Tickets%20%40%20YurlePC._ipp._tcp.local/cups?uuid=1",
+                "ipp://HP644ED794640E.local:631/ipp/print",
+                "usb://YICHIP3121/POS-58?serial=1",
+                "",
+            ):
+                self.assertFalse(service.points_to_this_pc(uri), uri)
+        finally:
+            service.socket.gethostname = original
+
+    def test_looping_queues(self) -> None:
+        service = _load_service()
+        snapshot = service.PrintersSnapshot(
+            printers=(
+                self._printer(service, "XPRINTER", "ipp://CANDYCAJERO1.local/printers/XPRINTER"),
+                self._printer(service, "Tickets", "usb://YICHIP3121/POS-58?serial=1"),
+                self._printer(service, "HP_Smart_Tank_585", "ipp://localhost:60000/ipp/print"),
+                self._printer(service, "Otra", "ipp://YurlePC.local/printers/Otra"),
+            ),
+            default_name="Tickets",
+        )
+        original = service.socket.gethostname
+        service.socket.gethostname = lambda: "CANDYCAJERO1"
+        try:
+            self.assertEqual(service.looping_queues(snapshot), ("XPRINTER",))
+        finally:
+            service.socket.gethostname = original
+
     def test_cups_bin_finds_sbin_tools(self) -> None:
         service = _load_service()
         self.assertTrue(service.cups_bin("lpadmin").endswith("/lpadmin"))

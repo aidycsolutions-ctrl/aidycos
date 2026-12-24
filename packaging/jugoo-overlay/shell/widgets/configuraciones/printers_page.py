@@ -25,6 +25,7 @@ from ...servicios.impresoras import (
     launch_cups_web,
     launch_printer_manager,
     list_printers,
+    looping_queues,
     publish_share_catalog,
     resolve_catalog_path,
     set_default_printer,
@@ -145,6 +146,12 @@ def build_printers_page() -> Gtk.Widget:
                 f"{len(snapshot.printers)} impresora(s) ({network} de red). "
                 f"Predeterminada: {default}."
             )
+        loops = looping_queues(snapshot)
+        if loops:
+            set_status(
+                "Atención: «" + "», «".join(loops) + "» se envía los trabajos a sí misma "
+                "y no imprime. Vuelve a apuntarla a la impresora (USB) con «Abrir gestor»."
+            )
 
     def notify(message: str, *, error: bool = False) -> None:
         set_status(message.replace("\n", " · "))
@@ -158,9 +165,14 @@ def build_printers_page() -> Gtk.Widget:
             parts.append(f"Actualizadas: {', '.join(result.updated)}")
         if result.skipped:
             parts.append(f"Ya listas: {', '.join(result.skipped)}")
+        if result.protected:
+            parts.append(
+                "Sin cambios (impresora de este equipo): "
+                + ", ".join(result.protected)
+            )
         if result.default_set:
             parts.append(f"Predeterminada: {result.default_set}")
-        if not (result.added or result.updated or result.skipped):
+        if not (result.added or result.updated or result.skipped or result.protected):
             parts.append("No se aplicó ninguna impresora.")
         return "\n".join(parts)
 
