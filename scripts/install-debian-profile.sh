@@ -1041,7 +1041,7 @@ fi
 # AidyC Print: servicio de impresión de AidyCOS (usuario de sistema aidyc-print).
 # Solo lee CUPS y envía trabajos: no toca Tickets, el papel ni el cajón.
 # Si falla, el perfil sigue; conserva configuración e historial al actualizar.
-apt_install_missing cups cups-client python3-cups
+apt_install_missing cups cups-client python3-cups avahi-daemon avahi-utils openssl
 aidyc_print_group_before=0
 if id -nG "${USER}" 2>/dev/null | tr ' ' '\n' | grep -qx aidyc-print; then
   aidyc_print_group_before=1

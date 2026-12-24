@@ -6,4 +6,7 @@ apt = [
   "cups",
   "cups-client",
   "python3-cups",
+  "avahi-daemon",
+  "avahi-utils",
+  "openssl",
 ]

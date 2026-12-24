@@ -148,7 +148,11 @@ class CompatibilityTests(unittest.TestCase):
     def test_service_never_reconfigures_cups(self) -> None:
         for path in (PACKAGE_DIR / "aidyc_print").glob("*.py"):
             text = path.read_text(encoding="utf-8")
-            code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+            # El grupo «lpadmin» se usa como permiso de administración, no como herramienta.
+            code = "\n".join(
+                line for line in text.splitlines()
+                if not line.lstrip().startswith("#") and "ADMIN_GROUP =" not in line
+            )
             for name in self.FORBIDDEN_CUPS_ADMIN:
                 self.assertNotIn(f'"{name}"', code, f"{path.name} usa {name}")
                 self.assertNotIn(f".{name}(", code, f"{path.name} usa {name}")
@@ -164,7 +168,7 @@ class CompatibilityTests(unittest.TestCase):
         profile = (ROOT / "scripts" / "install-debian-profile.sh").read_text(encoding="utf-8")
         call = 'if ! bash "${ROOT}/scripts/install-aidyc-print.sh" --user "${USER}"; then'
         self.assertIn(call, profile, "un fallo de AidyC Print no debe detener la actualización")
-        self.assertIn("apt_install_missing cups cups-client python3-cups", profile)
+        self.assertIn("apt_install_missing cups cups-client python3-cups avahi-daemon avahi-utils openssl", profile)
         # Va después de preparar la cola Tickets, que no se toca.
         self.assertLess(profile.index("apply-escpos-printer.py\"; then"), profile.index(call))
 
@@ -174,7 +178,7 @@ class CompatibilityTests(unittest.TestCase):
             ["bash", "-c", f"source '{lib}'; printf '%s\\n' \"${{AIDYCOS_APT_PERFIL[@]}}\""],
             capture_output=True, text=True, check=True,
         ).stdout.split()
-        for package in ("cups", "cups-client", "python3-cups"):
+        for package in ("cups", "cups-client", "python3-cups", "avahi-daemon", "avahi-utils", "openssl"):
             self.assertIn(package, out)
 
     def test_profile_uninstall_removes_program_but_keeps_history(self) -> None:

@@ -10,6 +10,19 @@
     aidyc-print resend <id>
     aidyc-print test-page Tickets
     aidyc-print serve            # lo usa systemd
+
+Entre equipos (las acciones marcadas con * piden el grupo lpadmin):
+
+    En el equipo que tiene la impresora:
+      aidyc-print share Tickets        * compartirla en la LAN
+      aidyc-print requests             * solicitudes de otros equipos (con su código)
+      aidyc-print approve 123456       * autorizar si el código coincide
+      aidyc-print devices / revoke ID  * equipos autorizados / quitar acceso
+    En el equipo que imprime:
+      aidyc-print servers --discover   buscar equipos en la red
+      aidyc-print pair 192.168.1.20    * emparejar (muestra el código)
+      aidyc-print printers             también las de otros equipos
+      aidyc-print send ticket.txt --printer "CAJA PRINCIPAL/Tickets"
 """
 
 from __future__ import annotations
@@ -47,7 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--verbose", "-v", action="store_true")
 
     sub.add_parser("status", help="estado del servicio y avisos")
-    sub.add_parser("printers", help="impresoras de este equipo")
+    printers = sub.add_parser("printers", help="impresoras de este equipo y de los emparejados")
+    printers.add_argument("--local", action="store_true", help="solo las de este equipo")
 
     send = sub.add_parser("send", help="imprimir un archivo («-» lee de la entrada)")
     send.add_argument("file")
@@ -71,6 +85,28 @@ def main(argv: list[str] | None = None) -> int:
 
     test = sub.add_parser("test-page", help="imprimir una página de prueba")
     test.add_argument("printer")
+
+    share = sub.add_parser("share", help="compartir una cola en la LAN (sin cola: listar)")
+    share.add_argument("queue", nargs="?")
+    unshare = sub.add_parser("unshare", help="dejar de compartir una cola")
+    unshare.add_argument("queue")
+    servers = sub.add_parser("servers", help="equipos con impresoras conocidos")
+    servers.add_argument("--discover", "-d", action="store_true", help="buscar en la red (mDNS)")
+    pair = sub.add_parser("pair", help="emparejar con otro equipo (IP o nombre)")
+    pair.add_argument("address")
+    pair.add_argument("--no-wait", action="store_true", help="no esperar la aprobación")
+    pair_status = sub.add_parser("pair-status", help="seguir un emparejamiento pedido")
+    pair_status.add_argument("server")
+    pair_status.add_argument("--no-wait", action="store_true")
+    forget = sub.add_parser("forget", help="olvidar un equipo emparejado")
+    forget.add_argument("server")
+    sub.add_parser("requests", help="solicitudes de emparejamiento recibidas")
+    for name, text in (("approve", "autorizar una solicitud"), ("reject", "rechazar una solicitud")):
+        cmd = sub.add_parser(name, help=text)
+        cmd.add_argument("code", help="código de 6 cifras o identificador")
+    sub.add_parser("devices", help="equipos autorizados a imprimir aquí")
+    revoke = sub.add_parser("revoke", help="quitar el acceso a un equipo")
+    revoke.add_argument("device_id")
 
     args = parser.parse_args(argv)
 
@@ -101,14 +137,29 @@ def _run(args: argparse.Namespace, client: Client) -> int:
         print(f"CUPS disponible: {cups} · impresoras: {data['cups']['printers']}")
         counts = ", ".join(f"{k}={v}" for k, v in sorted(data["jobs"].items())) or "ninguno"
         print(f"Trabajos: {counts}")
+        lan = data.get("lan")
+        if lan:
+            if lan["listening"]:
+                print(
+                    f"En la red: escuchando en el puerto {lan['port']} · compartidas: "
+                    f"{', '.join(lan['shares'])} · equipos autorizados: {lan['devices']}"
+                )
+                print(f"Huella del certificado: {lan['cert_sha256']}")
+            else:
+                print("En la red: no comparte impresoras")
+            if lan["pending_requests"]:
+                print(f"Solicitudes pendientes: {lan['pending_requests']} (aidyc-print requests)")
+            if lan["servers"]:
+                print(f"Emparejado con {lan['servers']} equipo(s)")
         for warning in data["warnings"]:
             print(f"aviso: {warning['message']}")
         return 0
 
     if args.command == "printers":
         printers = client.printers()
+        remote = [] if args.local else client.remote_printers()
         if args.json:
-            return _out_json(printers)
+            return _out_json(printers if args.local else {"printers": printers, "remote": remote})
         for item in printers:
             flags = [item["connection"]]
             if item["escpos"]:
@@ -122,6 +173,16 @@ def _run(args: argparse.Namespace, client: Client) -> int:
             print(f"{item['queue']:<24} {item['state']:<10} {', '.join(flags)}")
             if item["state_message"]:
                 print(f"{'':<24} {item['state_message']}")
+        if remote:
+            print("\nEn otros equipos:")
+            for item in remote:
+                ref = f"{item['server']['name']}/{item.get('queue', '?')}"
+                flags = [item.get("connection") or "?"]
+                if item.get("escpos"):
+                    flags.append(f"ESC/POS {item['escpos'].get('width_mm')} mm")
+                if item.get("reachable") is False:
+                    flags.append("NO RESPONDE (datos guardados)")
+                print(f"{ref:<36} {item.get('state', '?'):<10} {', '.join(flags)}")
         return 0
 
     if args.command == "send":
@@ -156,7 +217,8 @@ def _run(args: argparse.Namespace, client: Client) -> int:
             return _out_json(items)
         for job in items:
             when = time.strftime("%d/%m %H:%M", time.localtime(job["created_at"]))
-            print(f"{when}  {job['job_id']}  {job['queue']:<20} {_state(job):<24} {job['title']}")
+            arrow = {"out": "→", "in": "←"}.get(job.get("direction"), " ")
+            print(f"{when}  {job['job_id']}  {arrow} {job['queue']:<20} {_state(job):<24} {job['title']}")
         return 0
 
     if args.command == "job":
@@ -190,7 +252,139 @@ def _run(args: argparse.Namespace, client: Client) -> int:
         job = client.test_page(args.printer)
         return _out_json(job) if args.json else _print_line(job)
 
+    return _run_network(args, client)
+
+
+def _run_network(args: argparse.Namespace, client: Client) -> int:
+    if args.command == "share":
+        if args.queue:
+            data = client.share(args.queue)
+            shares = data["shares"]
+        else:
+            shares = client.shares()
+        if args.json:
+            return _out_json(shares)
+        if not shares:
+            print("No se comparte ninguna impresora. Para compartir: aidyc-print share <cola>")
+        for item in shares:
+            note = ""
+            if item.get("exists") is False:
+                note = "  (la cola ya no existe en CUPS)"
+            elif item.get("cups_shared"):
+                note = "  (aviso: CUPS también la comparte sin autenticación)"
+            print(f"{item['queue']}{note}")
+        return 0
+
+    if args.command == "unshare":
+        data = client.unshare(args.queue)
+        return _out_json(data) if args.json else _ok(f"«{args.queue}» ya no se comparte.")
+
+    if args.command == "servers":
+        servers = client.discover() if args.discover else client.servers()
+        if args.json:
+            return _out_json(servers)
+        if not servers:
+            print("No se conoce ningún equipo. Busca con --discover o empareja: aidyc-print pair <IP>")
+        for item in servers:
+            if item["paired"]:
+                state = "emparejado"
+            elif item["pending_code"]:
+                state = f"esperando aprobación (código {item['pending_code']})"
+            else:
+                state = "encontrado en la red"
+            printers = ", ".join(item["printers"]) or "-"
+            print(f"{item['name']:<24} {item['host']}:{item['port']:<6} {state:<34} {printers}")
+            print(f"{'':<24} {item['server_id']}")
+        return 0
+
+    if args.command == "pair":
+        result = client.pair(args.address)
+        if args.json and args.no_wait:
+            return _out_json(result)
+        print(f"Emparejando con «{result['name']}».")
+        print(f"Código: {result['code']}")
+        print("Comprueba que el otro equipo muestra el mismo código y apruébalo allí:")
+        print(f"  aidyc-print approve {result['code']}")
+        if args.no_wait:
+            return 0
+        return _wait_pairing(client, result["server_id"], args.json)
+
+    if args.command == "pair-status":
+        if args.no_wait:
+            result = client.pair_check(args.server)
+            return _out_json(result) if args.json else _ok(result["status"])
+        return _wait_pairing(client, args.server, args.json)
+
+    if args.command == "forget":
+        client.forget(args.server)
+        return _ok(f"«{args.server}» olvidado.")
+
+    if args.command == "requests":
+        requests = client.pairing_requests()
+        if args.json:
+            return _out_json(requests)
+        if not requests:
+            print("No hay solicitudes pendientes.")
+        for item in requests:
+            left = max(0, int((item["expires_at"] - time.time()) / 60))
+            print(f"código {item['code']}  «{item['name']}» desde {item['address']}  (vence en {left} min)")
+        return 0
+
+    if args.command in ("approve", "reject"):
+        result = client.approve(args.code) if args.command == "approve" else client.reject(args.code)
+        if args.json:
+            return _out_json(result)
+        verb = "autorizado" if result["status"] == "approved" else "rechazado"
+        return _ok(f"«{result['name']}» {verb}.")
+
+    if args.command == "devices":
+        devices = client.devices()
+        if args.json:
+            return _out_json(devices)
+        if not devices:
+            print("Ningún equipo autorizado.")
+        for item in devices:
+            state = "revocado" if item["revoked_at"] else "autorizado"
+            seen = (
+                time.strftime("%d/%m %H:%M", time.localtime(item["last_seen_at"]))
+                if item["last_seen_at"]
+                else "nunca"
+            )
+            print(f"{item['name']:<24} {state:<11} visto: {seen:<12} {item['device_id']}")
+        return 0
+
+    if args.command == "revoke":
+        client.revoke(args.device_id)
+        return _ok("Acceso revocado.")
+
     return 2
+
+
+def _wait_pairing(client: Client, server: str, as_json: bool, *, timeout: float = 600.0) -> int:
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            result = client.pair_check(server)
+            if result["status"] != "pending" or time.monotonic() >= deadline:
+                break
+            time.sleep(2)
+    except KeyboardInterrupt:
+        print(f"\nSigue pendiente. Para seguir esperando: aidyc-print pair-status {server}")
+        return 1
+    if as_json:
+        _out_json(result)
+    elif result["status"] == "paired":
+        print(f"Emparejado con «{result['name']}». Sus impresoras: aidyc-print printers")
+    elif result["status"] == "pending":
+        print(f"Sin respuesta todavía. Para seguir esperando: aidyc-print pair-status {server}")
+    else:
+        print(f"No se emparejó: {result.get('message') or result['status']}")
+    return 0 if result["status"] == "paired" else 1
+
+
+def _ok(message: str) -> int:
+    print(message)
+    return 0
 
 
 def _state(job: dict[str, Any]) -> str:

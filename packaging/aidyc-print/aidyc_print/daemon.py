@@ -13,6 +13,7 @@ from .config import load_config
 from .cups_local import CupsBackend, PycupsBackend
 from .engine import PrintEngine
 from .local_api import LocalApiServer
+from .network import Network
 from .store import Store
 
 LOGGER = logging.getLogger("aidyc_print")
@@ -50,6 +51,8 @@ def serve(*, cups: CupsBackend | None = None, socket_mode: int | None = None) ->
     store = Store(state / DB_NAME)
     backend = cups or PycupsBackend()
     engine = PrintEngine(config, store, backend, state / "spool")
+    network = Network(config, store, state)
+    network.attach(engine)
     mode = socket_mode if socket_mode is not None else int(
         os.environ.get("AIDYC_PRINT_SOCKET_MODE", "660"), 8
     )
@@ -67,6 +70,10 @@ def serve(*, cups: CupsBackend | None = None, socket_mode: int | None = None) ->
     engine.recover()
     engine.start()
     server.serve_in_thread()
+    try:
+        network.start()
+    except Exception:  # sin red el servicio sigue imprimiendo en local
+        LOGGER.exception("no se pudo activar la impresión en red")
     LOGGER.info(
         "AidyC Print %s listo: equipo «%s» (%s), socket %s, datos %s",
         __version__,
@@ -82,6 +89,7 @@ def serve(*, cups: CupsBackend | None = None, socket_mode: int | None = None) ->
         sd_notify("STOPPING=1")
         server.shutdown()
         server.server_close()
+        network.stop()
         engine.stop()
         store.close()
     LOGGER.info("AidyC Print detenido")

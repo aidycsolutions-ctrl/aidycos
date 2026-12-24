@@ -26,7 +26,7 @@ from .models import (
     can_transition,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_V1 = """
 CREATE TABLE jobs (
@@ -75,7 +75,59 @@ CREATE TABLE job_events (
 CREATE INDEX job_events_job ON job_events(job_id);
 """
 
-_MIGRATIONS: dict[int, str] = {1: _SCHEMA_V1}
+# Fase 2: impresión entre equipos.
+_SCHEMA_V2 = """
+ALTER TABLE jobs ADD COLUMN delivered_at REAL;
+CREATE TABLE shares (
+    queue TEXT PRIMARY KEY,
+    created_at REAL NOT NULL,
+    created_by TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE devices (
+    device_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_sha256 TEXT NOT NULL UNIQUE,
+    paired_at REAL NOT NULL,
+    approved_by TEXT NOT NULL DEFAULT '',
+    last_seen_at REAL,
+    last_address TEXT,
+    revoked_at REAL
+);
+CREATE TABLE pair_requests (
+    request_id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    address TEXT NOT NULL,
+    commitment TEXT NOT NULL,
+    server_nonce TEXT NOT NULL,
+    client_nonce TEXT,
+    code TEXT,
+    status TEXT NOT NULL,
+    token TEXT,
+    decided_by TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE INDEX pair_requests_status ON pair_requests(status);
+CREATE TABLE servers (
+    server_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    cert_sha256 TEXT,
+    token TEXT,
+    paired_at REAL,
+    pending_request_id TEXT,
+    pending_nonce TEXT,
+    pending_code TEXT,
+    printers_json TEXT,
+    discovered_at REAL,
+    last_seen_at REAL,
+    updated_at REAL NOT NULL
+)
+"""
+
+_MIGRATIONS: dict[int, str] = {1: _SCHEMA_V1, 2: _SCHEMA_V2}
 
 # Columnas que se pueden cambiar sin cambiar de estado.
 _MUTABLE_FIELDS = frozenset(
@@ -90,8 +142,27 @@ _MUTABLE_FIELDS = frozenset(
         "printer_message",
         "finished_at",
         "spool_path",
+        "delivered_at",
     }
 )
+
+_SERVER_FIELDS = frozenset(
+    {
+        "name",
+        "host",
+        "port",
+        "cert_sha256",
+        "token",
+        "paired_at",
+        "pending_request_id",
+        "pending_nonce",
+        "pending_code",
+        "printers_json",
+        "discovered_at",
+        "last_seen_at",
+    }
+)
+_PAIR_FIELDS = frozenset({"client_nonce", "code", "status", "token", "decided_by"})
 
 
 class Store:
@@ -211,9 +282,14 @@ class Store:
         *,
         expected: Iterable[JobState] | None = None,
         detail: str = "",
+        record_event: bool = True,
         **fields: Any,
     ) -> Job:
-        """Cambia el estado si la transición es válida (compare-and-set)."""
+        """Cambia el estado si la transición es válida (compare-and-set).
+
+        ``record_event=False`` no deja evento: para los reintentos repetidos
+        (PENDIENTE ⇄ ENVIANDO), que llenarían el historial sin aportar nada.
+        """
         bad = set(fields) - _MUTABLE_FIELDS
         if bad:
             raise ValueError(f"campos no modificables: {sorted(bad)}")
@@ -245,7 +321,7 @@ class Store:
             assignments = ", ".join(f"{name} = :{name}" for name in values)
             values["job_id"] = job_id
             conn.execute(f"UPDATE jobs SET {assignments} WHERE job_id = :job_id", values)
-            if current is not target:
+            if current is not target and record_event:
                 self._add_event(conn, job_id, current, target, detail, now)
             updated = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
         return self._row_to_job(updated)
@@ -310,9 +386,13 @@ class Store:
         direction: Direction | None = None,
         limit: int = 100,
         before: float | None = None,
+        origin_id: str | None = None,
     ) -> list[Job]:
         clauses: list[str] = []
         args: list[Any] = []
+        if origin_id is not None:
+            clauses.append("origin_id = ?")
+            args.append(origin_id)
         if states:
             values = [state.value for state in states]
             clauses.append(f"state IN ({', '.join('?' for _ in values)})")
@@ -357,15 +437,54 @@ class Store:
                 SELECT MIN(t) AS t FROM (
                     SELECT next_attempt_at AS t FROM jobs
                      WHERE next_attempt_at IS NOT NULL AND cups_job_id IS NULL
-                       AND (state = 'RECIBIDO' OR (state = 'ERROR' AND retryable = 1))
+                       AND delivered_at IS NULL
+                       AND (state IN ('PENDIENTE', 'RECIBIDO') OR (state = 'ERROR' AND retryable = 1))
                     UNION ALL
                     SELECT expires_at AS t FROM jobs
-                     WHERE state IN ('PENDIENTE', 'RECIBIDO')
-                        OR (state = 'ERROR' AND retryable = 1)
+                     WHERE delivered_at IS NULL AND cups_job_id IS NULL
+                       AND (state IN ('PENDIENTE', 'RECIBIDO') OR (state = 'ERROR' AND retryable = 1))
                 )
                 """
             ).fetchone()
         return row["t"] if row and row["t"] is not None else None
+
+    def due_for_delivery(self, now: float) -> list[Job]:
+        """Trabajos que salen hacia otro equipo y hay que entregar ahora."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE direction = 'out'
+                  AND delivered_at IS NULL
+                  AND (state = 'PENDIENTE' OR (state = 'ERROR' AND retryable = 1))
+                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+                  AND expires_at > ?
+                ORDER BY created_at, rowid
+                """,
+                (now, now),
+            ).fetchall()
+        return [self._row_to_job(row) for row in rows]
+
+    def remote_active(self) -> list[Job]:
+        """Trabajos ya entregados a otro equipo que todavía no terminaron."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE direction = 'out' AND delivered_at IS NOT NULL
+                  AND (state IN ('RECIBIDO', 'EN_COLA', 'IMPRIMIENDO')
+                       OR (state = 'ERROR' AND retryable = 1))
+                ORDER BY created_at, rowid
+                """
+            ).fetchall()
+        return [self._row_to_job(row) for row in rows]
+
+    def stuck_sending(self) -> list[Job]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs WHERE direction = 'out' AND state = 'ENVIANDO'"
+            ).fetchall()
+        return [self._row_to_job(row) for row in rows]
 
     def expirable(self, now: float) -> list[Job]:
         """Vencidos que todavía no llegaron a CUPS (los que ya están en CUPS no caducan)."""
@@ -375,6 +494,7 @@ class Store:
                 SELECT * FROM jobs
                 WHERE expires_at <= ?
                   AND cups_job_id IS NULL
+                  AND delivered_at IS NULL
                   AND (state IN ('PENDIENTE', 'RECIBIDO') OR (state = 'ERROR' AND retryable = 1))
                 """,
                 (now,),
@@ -425,6 +545,171 @@ class Store:
             ).fetchall()
         return {row["state"]: int(row["n"]) for row in rows}
 
+    # -- comparticiones (lado servidor) -------------------------------
+
+    def list_shares(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM shares ORDER BY queue").fetchall()
+        return [dict(row) for row in rows]
+
+    def add_share(self, queue: str, by: str) -> bool:
+        with self._tx() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO shares (queue, created_at, created_by) VALUES (?, ?, ?)",
+                (queue, self._clock(), by),
+            )
+            return cur.rowcount > 0
+
+    def remove_share(self, queue: str) -> bool:
+        with self._tx() as conn:
+            return conn.execute("DELETE FROM shares WHERE queue = ?", (queue,)).rowcount > 0
+
+    def is_shared(self, queue: str) -> bool:
+        with self._lock:
+            return (
+                self._conn.execute("SELECT 1 FROM shares WHERE queue = ?", (queue,)).fetchone()
+                is not None
+            )
+
+    # -- equipos autorizados (lado servidor) ----------------------------
+
+    def save_device(self, device_id: str, name: str, token_sha256: str, *, approved_by: str, address: str) -> None:
+        """Alta o nuevo emparejamiento: el token anterior deja de valer."""
+        with self._tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO devices (device_id, name, token_sha256, paired_at, approved_by, last_address)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    name = excluded.name, token_sha256 = excluded.token_sha256,
+                    paired_at = excluded.paired_at, approved_by = excluded.approved_by,
+                    last_address = excluded.last_address, revoked_at = NULL
+                """,
+                (device_id, name, token_sha256, self._clock(), approved_by, address),
+            )
+
+    def device_by_token(self, token_sha256: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM devices WHERE token_sha256 = ? AND revoked_at IS NULL",
+                (token_sha256,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def touch_device(self, device_id: str, address: str) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE devices SET last_seen_at = ?, last_address = ? WHERE device_id = ?",
+                (self._clock(), address, device_id),
+            )
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT device_id, name, paired_at, approved_by, last_seen_at, last_address, revoked_at "
+                "FROM devices ORDER BY name"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def revoke_device(self, device_id: str) -> bool:
+        with self._tx() as conn:
+            cur = conn.execute(
+                "UPDATE devices SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL",
+                (self._clock(), device_id),
+            )
+            return cur.rowcount > 0
+
+    # -- solicitudes de emparejamiento (lado servidor) -----------------
+
+    def create_pair_request(self, row: dict[str, Any]) -> None:
+        columns = ", ".join(row)
+        marks = ", ".join(f":{name}" for name in row)
+        with self._tx() as conn:
+            conn.execute(f"INSERT INTO pair_requests ({columns}) VALUES ({marks})", row)
+
+    def get_pair_request(self, request_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM pair_requests WHERE request_id = ?", (request_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def update_pair_request(self, request_id: str, **fields: Any) -> None:
+        bad = set(fields) - _PAIR_FIELDS
+        if bad:
+            raise ValueError(f"campos no modificables: {sorted(bad)}")
+        assignments = ", ".join(f"{name} = :{name}" for name in fields)
+        with self._tx() as conn:
+            conn.execute(
+                f"UPDATE pair_requests SET {assignments} WHERE request_id = :request_id",
+                {**fields, "request_id": request_id},
+            )
+
+    def list_pair_requests(self, *, statuses: Iterable[str]) -> list[dict[str, Any]]:
+        values = list(statuses)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM pair_requests WHERE status IN ({', '.join('?' for _ in values)}) "
+                "ORDER BY created_at",
+                values,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def expire_pair_requests(self, now: float) -> None:
+        """Las solicitudes vencidas pierden el token en claro (si no se recogió)."""
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE pair_requests SET status = 'expired', token = NULL "
+                "WHERE expires_at <= ? AND status IN ('waiting', 'pending', 'approved')",
+                (now,),
+            )
+
+    def forget_token_of(self, device_id: str) -> None:
+        """El equipo ya usó su token: no hace falta guardarlo en claro."""
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE pair_requests SET token = NULL WHERE device_id = ? AND token IS NOT NULL",
+                (device_id,),
+            )
+
+    # -- servidores conocidos (lado cliente) -----------------------------
+
+    def upsert_server(self, server_id: str, **fields: Any) -> dict[str, Any]:
+        bad = set(fields) - _SERVER_FIELDS
+        if bad:
+            raise ValueError(f"campos no modificables: {sorted(bad)}")
+        now = self._clock()
+        with self._tx() as conn:
+            exists = conn.execute("SELECT 1 FROM servers WHERE server_id = ?", (server_id,)).fetchone()
+            if exists:
+                if fields:
+                    assignments = ", ".join(f"{name} = :{name}" for name in fields)
+                    conn.execute(
+                        f"UPDATE servers SET {assignments}, updated_at = :updated_at WHERE server_id = :server_id",
+                        {**fields, "updated_at": now, "server_id": server_id},
+                    )
+            else:
+                row = {"name": "", "host": "", "port": 0, **fields, "server_id": server_id, "updated_at": now}
+                columns = ", ".join(row)
+                marks = ", ".join(f":{name}" for name in row)
+                conn.execute(f"INSERT INTO servers ({columns}) VALUES ({marks})", row)
+            found = conn.execute("SELECT * FROM servers WHERE server_id = ?", (server_id,)).fetchone()
+        return dict(found)
+
+    def get_server(self, server_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM servers WHERE server_id = ?", (server_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_servers(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM servers ORDER BY name").fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_server(self, server_id: str) -> bool:
+        with self._tx() as conn:
+            return conn.execute("DELETE FROM servers WHERE server_id = ?", (server_id,)).rowcount > 0
+
     # -- internos ------------------------------------------------------
 
     @staticmethod
@@ -471,4 +756,5 @@ class Store:
             finished_at=row["finished_at"],
             resent_from=row["resent_from"],
             spool_available=bool(row["spool_path"]),
+            delivered_at=row["delivered_at"],
         )

@@ -2,10 +2,13 @@
 
 Servicio de impresión de AidyCOS. Arquitectura y decisiones:
 [`docs/aidyc-print/ARQUITECTURA.md`](../../docs/aidyc-print/ARQUITECTURA.md).
+Contrato de las APIs: [`docs/aidyc-print/API.md`](../../docs/aidyc-print/API.md).
 
-**Estado: Fase 1** — impresión en las impresoras de **este equipo** a través de
-CUPS, con cola persistente, idempotencia, caducidad y reenvío. La impresión
-entre equipos llega en la Fase 2.
+**Estado: Fase 2.** Impresión en las impresoras de este equipo a través de CUPS
+(Fase 1) y **entre equipos de la LAN**: compartir una impresora, emparejar
+equipos con un código de 6 cifras, imprimir en la impresora de otro equipo y
+seguir su estado. Cola persistente, idempotencia, caducidad y reenvío en los dos
+casos.
 
 ## Qué hace y qué no
 
@@ -14,6 +17,8 @@ entre equipos llega en la Fase 2.
   58 mm, `aidycos-cajon` y Configuración → Impresoras siguen como estaban.
 - Corre como servicio de sistema (`aidyc-print.service`, usuario `aidyc-print`),
   sin necesidad de sesión abierta. En reposo no gasta CPU; límite de memoria 128 MB.
+- Solo escucha en la red si compartes alguna impresora, solo acepta conexiones de
+  la LAN, cifra con TLS y exige el token de un equipo aprobado.
 
 ## Comandos
 
@@ -31,6 +36,38 @@ aidyc-print test-page Tickets
 ```
 
 Hay que estar en el grupo `aidyc-print` (el instalador añade al usuario).
+
+## Imprimir en otro equipo
+
+En el equipo que **tiene** la impresora (los comandos marcados con * piden el
+grupo `lpadmin`, como la administración de CUPS):
+
+```sh
+aidyc-print share Tickets          # * compartirla con AidyC Print
+aidyc-print requests               # * solicitudes de otros equipos, con su código
+aidyc-print approve 629984         # * autorizar si el código coincide con el otro equipo
+aidyc-print devices                #   equipos autorizados
+aidyc-print revoke <device_id>     # * quitar el acceso a un equipo
+aidyc-print unshare Tickets        # * dejar de compartir (el servidor deja de escuchar)
+```
+
+En el equipo que **imprime**:
+
+```sh
+aidyc-print servers --discover     # buscar por mDNS (Avahi)
+aidyc-print pair 192.168.1.20      # * emparejar; muestra el código y espera la aprobación
+aidyc-print printers               # también «En otros equipos»
+aidyc-print send ticket.txt -p "CAJA PRINCIPAL/Tickets" --cut -k T-123
+aidyc-print jobs                   # «→» sale hacia otro equipo, «←» llegó de otro
+```
+
+La impresora se nombra `<equipo>/<cola>`, con el nombre visible del equipo o su
+`server_id`. Si el otro equipo está apagado, el trabajo espera en `PENDIENTE` y se
+entrega solo cuando vuelve, una sola vez. Si el Wi-Fi bloquea mDNS, empareja por IP.
+
+Compartir con AidyC Print no cambia nada en CUPS. Si CUPS también comparte esa
+impresora (botón «Compartir con otros PCs»), `aidyc-print status` lo avisa: ese
+compartido no pide autenticación.
 
 ## Desde Python
 
@@ -57,7 +94,9 @@ enviar: si la conexión se corta, el reintento usa el mismo y no se duplica.
 | `CANCELADO` | Cancelado por un usuario o desde CUPS. Se puede reenviar. |
 | `EXPIRADO` | No llegó a CUPS a tiempo (tickets/comandas 2 h; facturas/documentos 24 h). Se conserva con fecha, motivo y origen. Se puede reenviar. |
 
-`PENDIENTE` y `ENVIANDO` son de los trabajos que van a otro equipo (Fase 3).
+`PENDIENTE` y `ENVIANDO` son de los trabajos que van a otro equipo: aún no
+entregado y entregándose. Ya entregado, el trabajo copia el estado que le da el
+equipo que imprime.
 
 Los trabajos nunca se borran. El documento de un trabajo terminado sin éxito
 se guarda 7 días para poder reenviarlo; el de uno completado se borra enseguida.
@@ -77,6 +116,8 @@ mismo pulso `ESC p` que `aidycos-cajon`; solo valen en impresoras de tickets.
 
 HTTP/1.1 sobre el socket Unix `/run/aidyc-print/aidyc-print.sock`
 (`0660`, grupo `aidyc-print`). Prefijo `/local/v1`. Respuestas JSON.
+Resumen de la impresión local; las rutas de red y la API entre equipos están en
+[`API.md`](../../docs/aidyc-print/API.md).
 
 | Método y ruta | Respuesta |
 |---|---|
@@ -129,7 +170,7 @@ quita conservando configuración e historial.
 | `/usr/local/bin/aidyc-print` | comando |
 | `/usr/local/lib/systemd/system/aidyc-print.service` | unidad |
 | `/etc/aidyc-print/config.toml` | configuración (ver `config.toml.example`) |
-| `/var/lib/aidyc-print/` | `aidyc-print.db`, `spool/`, `server_id` |
+| `/var/lib/aidyc-print/` | `aidyc-print.db`, `spool/`, `server_id`, `tls/` (certificado propio) |
 | `/run/aidyc-print/aidyc-print.sock` | API local |
 
 Logs: `journalctl -u aidyc-print`.

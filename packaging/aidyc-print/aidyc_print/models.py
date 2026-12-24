@@ -12,8 +12,8 @@ from typing import Any
 
 
 class JobState(str, Enum):
-    PENDIENTE = "PENDIENTE"      # en el cliente, sin entregar (Fase 3)
-    ENVIANDO = "ENVIANDO"        # transferencia hacia otro equipo (Fase 3)
+    PENDIENTE = "PENDIENTE"      # en el cliente, sin entregar al equipo que imprime
+    ENVIANDO = "ENVIANDO"        # transferencia hacia otro equipo en curso
     RECIBIDO = "RECIBIDO"        # el servicio que imprime lo tiene en disco
     EN_COLA = "EN_COLA"          # CUPS lo aceptó y le dio un id
     IMPRIMIENDO = "IMPRIMIENDO"  # CUPS lo está procesando
@@ -85,8 +85,8 @@ DEFAULT_EXPIRY_S: dict[Category, int] = {
 
 class Direction(str, Enum):
     LOCAL = "local"  # impreso en este equipo, pedido desde este equipo
-    OUT = "out"      # sale hacia otro equipo (Fase 3)
-    IN = "in"        # llegó de otro equipo (Fase 2)
+    OUT = "out"      # sale hacia otro equipo
+    IN = "in"        # llegó de otro equipo
 
 
 # Formatos que AidyC Print sabe tratar. Lo demás se rechaza con un mensaje claro.
@@ -142,6 +142,7 @@ class Job:
     finished_at: float | None
     resent_from: str | None
     spool_available: bool
+    delivered_at: float | None = None  # entregado al equipo que imprime (solo «out»)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -176,6 +177,7 @@ class Job:
             "expires_at": self.expires_at,
             "finished_at": self.finished_at,
             "resent_from": self.resent_from,
+            "delivered_at": self.delivered_at,
             "can_resend": self.state in RESENDABLE_STATES and self.spool_available,
         }
 

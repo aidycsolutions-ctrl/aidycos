@@ -1,6 +1,7 @@
 # AidyC Print — Diagnóstico y propuesta de arquitectura
 
-Estado: **aprobado** el 2026-12-23 con los ajustes de la sección 0. Fase 1 en curso.
+Estado: **aprobado** el 2026-12-23 con los ajustes de la sección 0. Fase 1 aprobada;
+Fase 2 implementada el 2026-12-24, pendiente de aprobación (§0.2).
 Revisado sobre `main` en `209631e`.
 
 ---
@@ -115,6 +116,54 @@ su código fuente **no** está en este repositorio.
   La integración que no exige recompilarlo es un **backend de CUPS** (ver §2.5).
 - El compartido CUPS actual (`enable_lan_sharing`) contradice el requisito «no permitir
   que cualquier dispositivo imprima libremente». Hay que decidir qué hacer con él (§7, R4).
+
+### 0.2 Estado de la Fase 2 (2026-12-24)
+
+El usuario dio por buena la Fase 1 y pidió empezar la Fase 2. Implementada y
+pendiente de aprobación: `security.py` (certificado, tokens, código de
+emparejamiento, filtro de LAN, límite de peticiones), `lan_server.py` (API `/v1`),
+`lan_client.py`, `discovery.py` (Avahi), `network.py` (comparticiones, equipos,
+servidores) y el contrato completo en [`API.md`](API.md). Esquema SQLite v2 (migra
+la v1 sin tocar los trabajos).
+
+Probado: 42 pruebas nuevas con dos equipos en la misma máquina (TLS real), y a mano
+con dos servicios reales en este equipo: se encontraron por mDNS en la LAN
+(192.168.1.57), se emparejaron, imprimieron uno en el otro y el reenvío con la misma
+clave no duplicó. Con la LAN activa: ~33 MB de RAM por proceso. `openssl` y
+`avahi-publish-service` funcionan con el endurecimiento de la unidad (probado con
+`systemd-run`). Falta: probar entre dos equipos físicos distintos.
+
+Decisiones tomadas durante la implementación:
+
+- **El servidor LAN solo existe si hay alguna cola compartida.** Sin compartir nada,
+  el servicio no abre ningún puerto (igual que en la Fase 1).
+- **Compartir con AidyC Print no toca CUPS.** El compartido de CUPS de la cola (botón
+  «Compartir con otros PCs» de Configuración → Impresoras) sigue como esté;
+  `aidyc-print status` avisa si una USB está compartida por CUPS. Quitarlo es un cambio
+  de configuración de CUPS: queda para cuando el usuario lo decida (§0, punto 4).
+- **Emparejamiento con compromiso** (`commitment = sha256(nonce)` antes de conocer el
+  `server_nonce`) y código de 6 cifras que incluye la huella TLS: un intermediario no
+  puede buscar valores que den el mismo código. Detalle en `API.md` §5.4.
+- **Administración = grupo `lpadmin`** (o root), comprobado con `SO_PEERCRED`: el mismo
+  permiso que ya pide CUPS para administrar impresoras. Consultar no lo exige.
+- **El token en claro se guarda en el servidor solo hasta que el cliente lo usa** por
+  primera vez o vence la solicitud (10 min); después, solo su SHA-256.
+- **La conversión a ESC/POS la hace el equipo que imprime**, con el ancho y la página
+  de códigos de su impresora. El cliente manda el documento tal cual.
+- **Caducidad en relativo** (`expires_in`): los relojes de dos equipos pueden no coincidir.
+- **Entrega con reintentos básicos ya en la Fase 2**: el despachador de la Fase 1 ya
+  tenía espera creciente y caducidad, y sin ellos un equipo apagado dejaba trabajos
+  colgados. `PUT /v1/jobs/{job_id}` es idempotente. Se distingue «no llegó a conectar»
+  (seguro que no llegó) de «se cortó después» (pudo llegar: antes de caducar o
+  cancelar se pregunta al otro equipo). La Fase 3 añade las pruebas de red adversas
+  (proxy que corta en cada punto) y lo que salga de ellas.
+- **Los reintentos no llenan el historial**: el ciclo PENDIENTE ⇄ ENVIANDO deja un
+  solo evento y un solo aviso.
+- **Nueva IP por DHCP**: si un equipo emparejado no responde, se busca otra vez por
+  mDNS (como mucho una vez por minuto); se identifica por `server_id`, no por IP.
+- **Pendiente para la Fase 6**: mientras un trabajo remoto está activo se consulta su
+  estado cada 2 s (una conexión TLS por consulta). Si una impresora se queda horas
+  detenida con un trabajo, conviene espaciar las consultas.
 
 ---
 
@@ -535,8 +584,8 @@ reposo y con 100 tickets seguidos.
 | Fase | Entrega | Criterio de hecho |
 |---|---|---|
 | 0 | Este documento | Aprobado |
-| 1 | `models`, `store`, `cups_local`, `escpos`, servicio systemd y CLI local | Imprime en una cola local por la API local; pruebas con `FakeCups` y con CUPS real (**hecho, pendiente de aprobación**) |
-| 2 | `lan_server`, `discovery`, emparejamiento básico, `API.md` | Dos instancias se descubren e imprimen entre sí |
+| 1 | `models`, `store`, `cups_local`, `escpos`, servicio systemd y CLI local | Imprime en una cola local por la API local; pruebas con `FakeCups` y con CUPS real (**aprobada**) |
+| 2 | `lan_server`, `discovery`, emparejamiento básico, `API.md` | Dos instancias se descubren e imprimen entre sí (**hecho, pendiente de aprobación**; §0.2) |
 | 3 | `outbox`, reintentos, idempotencia, reconciliación | Todas las pruebas de red y de idempotencia en verde |
 | 4 | Backend CUPS `aidycprint`, biblioteca `aidyc_print`, prueba con AidyC POS | Una factura del POS sale en la térmica de otro PC sin recompilar AidyC |
 | 5 | Configuración → Impresoras ampliada | Todas las acciones del punto 8 del enunciado desde la UI |

@@ -21,6 +21,15 @@
 # error para poder reenviarlo. El registro del trabajo no se borra.
 # retention_days = 7
 
+# Impresión entre equipos. El servidor solo escucha en la LAN si compartes
+# alguna impresora (aidyc-print share <cola>); nunca acepta conexiones de
+# fuera de la red local.
+[lan]
+# enabled = true      # false: no compartir nada aunque haya colas marcadas
+# port = 8631
+# bind = ""           # "" = todas las interfaces; p. ej. "192.168.1.10"
+# announce = true     # anunciarse por mDNS (Avahi) para que lo encuentren
+
 # Ajustes por cola CUPS. AidyC Print detecta solo las colas raw de tickets
 # (como «Tickets»); esto solo hace falta si la detección falla.
 # [printers.Tickets]

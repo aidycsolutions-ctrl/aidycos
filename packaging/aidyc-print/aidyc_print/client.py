@@ -22,6 +22,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable
+from urllib.parse import quote
 
 from . import paths
 
@@ -189,6 +190,61 @@ class Client:
     def resend(self, job_id: str) -> dict[str, Any]:
         return self._request("POST", f"/jobs/{_safe_id(job_id)}/resend")[1]["job"]
 
+    # -- red -------------------------------------------------------------
+
+    def _json(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        raw = json.dumps(body or {}).encode("utf-8")
+        return self._request(
+            method,
+            path,
+            body=raw,
+            headers={"Content-Type": "application/json", "Content-Length": str(len(raw))},
+        )[1]
+
+    def remote_printers(self) -> list[dict[str, Any]]:
+        """Impresoras compartidas por los equipos emparejados (se consultan ahora)."""
+        return self._request("GET", "/printers?remote=1")[1].get("remote", [])
+
+    def servers(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/servers")[1]["servers"]
+
+    def discover(self) -> list[dict[str, Any]]:
+        return self._json("POST", "/discover")["servers"]
+
+    def pair(self, address: str) -> dict[str, Any]:
+        """Pide emparejar con el equipo en ``address``. Devuelve el código a comprobar."""
+        return self._json("POST", "/servers", {"address": address})
+
+    def pair_check(self, server: str) -> dict[str, Any]:
+        return self._json("POST", f"/servers/{_seg(server)}/pair-check")
+
+    def forget(self, server: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/servers/{_seg(server)}")[1]
+
+    def shares(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/shares")[1]["shares"]
+
+    def share(self, queue: str) -> dict[str, Any]:
+        return self._json("PUT", f"/shares/{_seg(queue)}")
+
+    def unshare(self, queue: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/shares/{_seg(queue)}")[1]
+
+    def pairing_requests(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/pairing")[1]["requests"]
+
+    def approve(self, ref: str) -> dict[str, Any]:
+        return self._json("POST", f"/pairing/{_seg(ref)}/approve")
+
+    def reject(self, ref: str) -> dict[str, Any]:
+        return self._json("POST", f"/pairing/{_seg(ref)}/reject")
+
+    def devices(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/devices")[1]["devices"]
+
+    def revoke(self, device_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/devices/{_seg(device_id)}")[1]
+
     def test_page(self, printer: str) -> dict[str, Any]:
         body = json.dumps({"printer": printer}).encode("utf-8")
         return self._request(
@@ -230,6 +286,13 @@ def _open_body(document) -> tuple[Any, int, Any]:
         handle = open(document, "rb")
         return handle, os.fstat(handle.fileno()).st_size, handle.close
     raise TypeError("document debe ser bytes, una ruta o un archivo abierto")
+
+
+def _seg(value: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise AidycPrintError("invalid_argument", "Falta un valor.", 400)
+    return quote(text, safe="")
 
 
 def _safe_id(job_id: str) -> str:

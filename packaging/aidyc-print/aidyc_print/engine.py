@@ -12,6 +12,12 @@ Reglas que garantizan que nada se imprima dos veces:
 * Antes de llamar a CUPS se guarda ``cups_submit_started_at``. Si el servicio se
   cae antes de guardar el id de CUPS, al volver busca en CUPS un trabajo con
   título ``aidyc:<job_id>`` y lo adopta en vez de enviarlo otra vez.
+
+Trabajos hacia otro equipo (``out``): el mismo despachador los entrega con
+``PUT /v1/jobs/<job_id>``, que es idempotente en el servidor; reintentar con
+el mismo ``job_id`` nunca crea un segundo trabajo. ``cups_submit_started_at``
+marca aquí «pudo llegar»: antes de declarar EXPIRADO o cancelar sin avisar,
+se pregunta al otro equipo.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ from typing import Any, BinaryIO, Iterator
 
 from . import __version__, escpos, formats
 from .config import Config
+from .lan_client import CertificateMismatch, RemoteError, RemoteUnavailable
 from .cups_local import (
     JOB_ABORTED,
     JOB_CANCELED,
@@ -59,6 +66,7 @@ from .models import (
     RESENDABLE_STATES,
     TERMINAL_STATES,
     Category,
+    can_transition,
     Direction,
     Job,
     JobState,
@@ -110,6 +118,8 @@ class PrintEngine:
         self._queue_cache: tuple[float, list[CupsQueue]] | None = None
         self._snapshot_path = spool_dir.parent / "queues.json"
         self._snapshot_written: list[dict[str, Any]] | None = None
+        # Impresión entre equipos (network.Network.attach la pone).
+        self.network = None
         spool_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(spool_dir, 0o750)
 
@@ -124,6 +134,11 @@ class PrintEngine:
         """
         for leftover in self.spool_dir.glob("incoming-*"):
             _unlink_quiet(leftover)
+        for job in self.store.stuck_sending():
+            # Se cortó a mitad del envío: el PUT idempotente lo resuelve al reintentar.
+            self.store.transition(
+                job.job_id, JobState.PENDIENTE, detail="reinicio durante el envío; se reintentará"
+            )
 
     def start(self) -> None:
         if self._thread is not None:
@@ -165,10 +180,19 @@ class PrintEngine:
         active = self.store.list_jobs(states=AT_CUPS_STATES, limit=1000)
         for job in active:
             self._poll(job)
+        remote_active = False
+        if self.network is not None:
+            for job in self.store.due_for_delivery(now):
+                if self._stop.is_set():
+                    break
+                self._deliver(job)
+            for job in self.store.remote_active():
+                remote_active = True
+                self._poll_remote(job)
         if now - self._last_spool_clean >= SPOOL_CLEAN_EVERY_S:
             self._clean_spool(now)
             self._last_spool_clean = now
-        if self.store.list_jobs(states=AT_CUPS_STATES, limit=1):
+        if remote_active or self.store.list_jobs(states=AT_CUPS_STATES, limit=1):
             return self.config.poll_interval_s
         wakeup = self.store.next_wakeup()
         if wakeup is None:
@@ -249,18 +273,38 @@ class PrintEngine:
             formats=accepted,
         )
 
-    def resolve_printer(self, ref: str) -> PrinterInfo:
+    def split_printer_ref(self, ref: str) -> tuple[dict[str, Any] | None, str]:
+        """``cola`` o ``<equipo>/<cola>`` → ``(servidor remoto o None, cola)``.
+
+        ``<equipo>`` es el ``server_id`` o el nombre visible de un equipo emparejado.
+        """
         text = str(ref or "").strip()
         if not text:
             raise PrintError("printer_required", "Falta la impresora.", status=422)
-        server_id, sep, queue = text.rpartition("/")
-        if sep and server_id != self.config.server_id:
+        prefix, sep, queue = text.rpartition("/")
+        if not sep:
+            return None, text
+        if prefix == self.config.server_id or prefix.casefold() == self.config.display_name.casefold():
+            return None, queue
+        if self.network is None:
             raise PrintError(
                 "remote_printer_unavailable",
-                "Esa impresora es de otro equipo; imprimir en red llega en la Fase 2.",
+                "Esa impresora es de otro equipo y la impresión en red no está activa.",
                 status=404,
             )
-        name = queue if sep else text
+        if not queue:
+            raise PrintError("printer_required", "Falta la impresora.", status=422)
+        return self.network.resolve_server(prefix), queue
+
+    def resolve_printer(self, ref: str) -> PrinterInfo:
+        """Una impresora de este equipo."""
+        server, name = self.split_printer_ref(ref)
+        if server is not None:
+            raise PrintError(
+                "remote_printer",
+                f"«{ref}» es una impresora de otro equipo; esta acción solo vale para las de este.",
+                status=422,
+            )
         for item in self._queues(allow_stale=True):
             if item.name == name:
                 return self._printer_info(item)
@@ -352,17 +396,107 @@ class PrintEngine:
         if existing is not None:
             return self._check_duplicate(existing, document), False
 
-        info = self.resolve_printer(printer)
-        try:
-            fmt = formats.normalize(format) or formats.detect(document.head)
-        except ValueError as error:
-            raise PrintError(
-                "unsupported_format", f"Formato no soportado: {error}.", status=415
-            ) from error
+        server, queue_name = self.split_printer_ref(printer)
+        fmt = _detect_format(format, document)
         opts = _validate_options(options)
-        cat = _validate_category(category, info)
         clean_title = (str(title or "").strip() or "AidyC Print")[:MAX_TITLE]
+        if server is not None:
+            return self._submit_out(
+                document, server, queue_name, fmt=fmt, category=category, title=clean_title,
+                key=key, opts=opts, origin_user=origin_user, job_id=job_id,
+            )
+        info = self.resolve_printer(queue_name)
+        cat = _validate_category(category, info.escpos)
+        return self._register(
+            document, info, fmt, opts, cat, clean_title, key, job_id,
+            direction=Direction.LOCAL,
+            origin_id=self.config.server_id,
+            origin_name=self.config.display_name,
+            origin_user=origin_user,
+            expires_at=self._clock() + self.config.expiry_s[cat],
+            detail=f"recibido de {origin_user or 'desconocido'} en {self.config.display_name}",
+        )
 
+    def submit_incoming(
+        self,
+        document: SpooledDocument,
+        *,
+        job_id: str,
+        meta: dict[str, Any],
+        device: dict[str, Any],
+    ) -> tuple[Job, bool]:
+        """Registra un trabajo que llega de un equipo emparejado (``PUT /v1/jobs``)."""
+        try:
+            return self._submit_incoming(document, job_id=job_id, meta=meta, device=device)
+        finally:
+            _unlink_quiet(document.path)
+
+    def _submit_incoming(
+        self, document: SpooledDocument, *, job_id: str, meta: dict[str, Any], device: dict[str, Any]
+    ) -> tuple[Job, bool]:
+        if self.network is None:
+            raise PrintError("not_found", "Ruta desconocida.", status=404)
+        job_id = _validate_job_id(job_id)
+        key = _validate_key(meta.get("idempotency_key"))
+        if document.size == 0:
+            raise PrintError("empty_document", "El documento está vacío.", status=422)
+        declared = meta.get("sha256")
+        if declared is not None and str(declared).lower() != document.sha256:
+            raise PrintError(
+                "checksum_mismatch", "El documento llegó distinto de como se envió.", status=422
+            )
+        origin = device["device_id"]
+        existing = self.store.get(job_id)
+        if existing is None and key:
+            existing = self.store.find_by_key(origin, key)
+        if existing is not None:
+            if existing.direction is not Direction.IN or existing.origin_id != origin:
+                raise PrintError("job_id_in_use", "Ese identificador de trabajo ya está en uso.", status=409)
+            return self._check_duplicate(existing, document), False
+        info = self.network.shared_printer(meta.get("printer"))
+        fmt = _detect_format(meta.get("format"), document)
+        opts = _validate_options(meta.get("options"))
+        cat = _validate_category(meta.get("category"), info.escpos)
+        clean_title = (str(meta.get("title") or "").strip() or "AidyC Print")[:MAX_TITLE]
+        expiry = float(self.config.expiry_s[cat])
+        expires_in = meta.get("expires_in")
+        if expires_in is not None:
+            if isinstance(expires_in, bool) or not isinstance(expires_in, (int, float)):
+                raise PrintError("invalid_metadata", "expires_in debe ser un número.", status=422)
+            if expires_in <= 0:
+                raise PrintError("expired", "El trabajo ya venció en el equipo de origen.", status=422)
+            # El reloj de cada equipo puede ir distinto: se usa el tiempo que le queda.
+            expiry = min(expiry, float(expires_in))
+        user = "".join(ch for ch in str(meta.get("user") or "") if ch.isprintable())[:64]
+        return self._register(
+            document, info, fmt, opts, cat, clean_title, key, job_id,
+            direction=Direction.IN,
+            origin_id=origin,
+            origin_name=device["name"],
+            origin_user=user,
+            expires_at=self._clock() + expiry,
+            detail=f"recibido de {user or 'desconocido'} en {device['name']} (otro equipo)",
+        )
+
+    def _register(
+        self,
+        document: SpooledDocument,
+        info: PrinterInfo,
+        fmt: str,
+        opts: dict[str, Any],
+        cat: Category,
+        clean_title: str,
+        key: str | None,
+        job_id: str,
+        *,
+        direction: Direction,
+        origin_id: str,
+        origin_name: str,
+        origin_user: str,
+        expires_at: float,
+        detail: str,
+    ) -> tuple[Job, bool]:
+        """Prepara el archivo para CUPS y registra el trabajo (local o llegado de fuera)."""
         send_format, raw, cups_options, transform = self._plan(info, fmt, opts, document)
         final_path = self.spool_dir / f"{job_id}-{secrets.token_hex(4)}.job"
         transform(final_path)
@@ -371,9 +505,9 @@ class PrintEngine:
         now = self._clock()
         record = {
             "job_id": job_id,
-            "direction": Direction.LOCAL,
-            "origin_id": self.config.server_id,
-            "origin_name": self.config.display_name,
+            "direction": direction,
+            "origin_id": origin_id,
+            "origin_name": origin_name,
             "origin_user": origin_user,
             "printer_id": info.printer_id,
             "queue": info.queue,
@@ -387,12 +521,83 @@ class PrintEngine:
             "state": JobState.RECIBIDO,
             "created_at": now,
             "updated_at": now,
+            "expires_at": expires_at,
+            "spool_path": str(final_path),
+        }
+        try:
+            job, created = self.store.insert_job(record, detail=detail)
+        except BaseException:
+            _unlink_quiet(final_path)
+            raise
+        if not created:
+            _unlink_quiet(final_path)
+        else:
+            LOGGER.info(
+                "trabajo %s recibido: cola=%s formato=%s categoría=%s tamaño=%d usuario=%s origen=%s",
+                job.job_id, job.queue, job.format, job.category.value, job.size, origin_user, origin_name,
+            )
+            self.wake()
+        return job, created
+
+    def _submit_out(
+        self,
+        document: SpooledDocument,
+        server: dict[str, Any],
+        queue: str,
+        *,
+        fmt: str,
+        category: str | None,
+        title: str,
+        key: str | None,
+        opts: dict[str, Any],
+        origin_user: str,
+        job_id: str,
+    ) -> tuple[Job, bool]:
+        """Registra un trabajo para la impresora de otro equipo (estado PENDIENTE).
+
+        No se convierte nada aquí: el equipo que imprime decide cómo mandarlo a
+        su CUPS. Si se conoce la impresora, se rechaza ya lo que no aceptaría.
+        """
+        remote = self.network.cached_printer(server["server_id"], queue)
+        escpos_remote = bool(remote and remote.get("escpos"))
+        if remote is not None:
+            accepted = remote.get("formats") or []
+            if accepted and fmt != FORMAT_OCTET and fmt not in accepted:
+                raise PrintError(
+                    "unsupported_format",
+                    f"«{queue}» de {server['name']} no recibe {fmt}.",
+                    status=415,
+                )
+        cat = _validate_category(category, escpos_remote)
+        final_path = self.spool_dir / f"{job_id}-{secrets.token_hex(4)}.job"
+        _write_job_file(document.path, final_path, copies=1, tail=b"")
+        _fsync_dir(self.spool_dir)
+        now = self._clock()
+        record = {
+            "job_id": job_id,
+            "direction": Direction.OUT,
+            "origin_id": self.config.server_id,
+            "origin_name": self.config.display_name,
+            "origin_user": origin_user,
+            "printer_id": f"{server['server_id']}/{queue}",
+            "queue": queue,
+            "format": fmt,
+            "category": cat,
+            "title": title,
+            "idempotency_key": key,
+            "sha256": document.sha256,
+            "size": document.size,
+            "options": opts,
+            "state": JobState.PENDIENTE,
+            "created_at": now,
+            "updated_at": now,
             "expires_at": now + self.config.expiry_s[cat],
             "spool_path": str(final_path),
         }
         try:
             job, created = self.store.insert_job(
-                record, detail=f"recibido de {origin_user or 'desconocido'} en {self.config.display_name}"
+                record,
+                detail=f"pedido por {origin_user or 'desconocido'} para «{queue}» de {server['name']}",
             )
         except BaseException:
             _unlink_quiet(final_path)
@@ -401,8 +606,8 @@ class PrintEngine:
             _unlink_quiet(final_path)
         else:
             LOGGER.info(
-                "trabajo %s recibido: cola=%s formato=%s categoría=%s tamaño=%d usuario=%s",
-                job.job_id, job.queue, job.format, job.category.value, job.size, origin_user,
+                "trabajo %s para %s/%s: formato=%s categoría=%s tamaño=%d usuario=%s",
+                job.job_id, server["name"], queue, fmt, cat.value, job.size, origin_user,
             )
             self.wake()
         return job, created
@@ -507,7 +712,12 @@ class PrintEngine:
                     "El documento ya no está guardado; hay que imprimirlo de nuevo desde la aplicación.",
                     status=410,
                 )
-            info = self.resolve_printer(old.queue)
+            if old.direction is Direction.OUT:
+                server, _ = self.split_printer_ref(old.printer_id)
+                direction, printer_id, state = Direction.OUT, old.printer_id, JobState.PENDIENTE
+            else:
+                info = self.resolve_printer(old.queue)
+                direction, printer_id, state = Direction.LOCAL, info.printer_id, JobState.RECIBIDO
             new_id = str(uuid.uuid4())
             target = self.spool_dir / f"{new_id}-{secrets.token_hex(4)}.job"
             _write_job_file(Path(source), target, copies=1, tail=b"")
@@ -517,12 +727,12 @@ class PrintEngine:
             job, _ = self.store.insert_job(
                 {
                     "job_id": new_id,
-                    "direction": Direction.LOCAL,
+                    "direction": direction,
                     "origin_id": self.config.server_id,
                     "origin_name": self.config.display_name,
                     "origin_user": origin_user,
-                    "printer_id": info.printer_id,
-                    "queue": info.queue,
+                    "printer_id": printer_id,
+                    "queue": old.queue,
                     "format": old.format,
                     "category": old.category,
                     "title": old.title,
@@ -530,7 +740,7 @@ class PrintEngine:
                     "sha256": old.sha256,
                     "size": old.size,
                     "options": options,
-                    "state": JobState.RECIBIDO,
+                    "state": state,
                     "created_at": now,
                     "updated_at": now,
                     "expires_at": now + self.config.expiry_s[old.category],
@@ -551,7 +761,9 @@ class PrintEngine:
                 raise PrintError(
                     "invalid_state", f"El trabajo ya terminó ({job.state.value}).", status=409
                 )
-            if job.cups_job_id is None and self.store.submit_started_at(job_id):
+            if job.direction is Direction.OUT:
+                self._cancel_remote(job)
+            elif job.cups_job_id is None and self.store.submit_started_at(job_id):
                 try:
                     job = self._reconcile(job) or job
                 except CupsUnavailable as error:
@@ -561,7 +773,7 @@ class PrintEngine:
                         status=503,
                         retryable=True,
                     ) from error
-            if job.cups_job_id is not None:
+            if job.cups_job_id is not None and job.direction is not Direction.OUT:
                 try:
                     self.cups.cancel(job.cups_job_id)
                 except CupsUnavailable as error:
@@ -576,6 +788,31 @@ class PrintEngine:
         return job
 
     def test_page(self, printer: str, *, origin_user: str = "") -> Job:
+        server, _queue = self.split_printer_ref(printer)
+        if server is not None:
+            # Página de prueba en la impresora de otro equipo: viaja como cualquier trabajo.
+            remote = self.network.cached_printer(server["server_id"], _queue) or {}
+            escpos_remote = bool(remote.get("escpos"))
+            lines = [
+                "AidyC Print - pagina de prueba",
+                "",
+                f"Desde: {self.config.display_name}",
+                f"Para: {server['name']} / {_queue}",
+                f"Fecha: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self._clock()))}",
+                "",
+                "Si lees esto, la impresion en red funciona.",
+            ]
+            document = self.spool_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+            job, _ = self.submit(
+                document,
+                printer=printer,
+                format=FORMAT_TEXT,
+                category=Category.TICKET.value if escpos_remote else Category.DOCUMENTO.value,
+                title="Página de prueba AidyC Print",
+                options={"cut": True} if escpos_remote else None,
+                origin_user=origin_user,
+            )
+            return job
         info = self.resolve_printer(printer)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self._clock()))
         lines = [
@@ -625,7 +862,8 @@ class PrintEngine:
                         "printer": info.queue,
                         "message": (
                             f"«{info.queue}» es USB y CUPS la comparte en la red sin "
-                            "autenticación. Cuando llegue la Fase 2 se compartirá por AidyC Print."
+                            f"autenticación. Compártela con AidyC Print (aidyc-print share {info.queue}) "
+                            "y quita el compartido de CUPS."
                         ),
                     }
                 )
@@ -638,6 +876,7 @@ class PrintEngine:
             "cups": {"reachable": cups_ok, "printers": len(printers)},
             "jobs": self.store.counts(),
             "schema_version": self.store.schema_version(),
+            "lan": self.network.status() if self.network is not None else None,
             "warnings": warnings,
         }
 
@@ -835,15 +1074,229 @@ class PrintEngine:
             return
         self.store.transition(job.job_id, target, printer_message=message or None)
 
+    # -- entrega a otro equipo ------------------------------------------
+
+    def _server_of(self, job: Job) -> dict[str, Any] | None:
+        server = self.store.get_server(job.printer_id.rpartition("/")[0])
+        return server if server and server["token"] else None
+
+    def _deliver(self, job: Job) -> None:
+        with self._dispatch_lock:
+            current = self.store.get(job.job_id)
+            if current is None or current.direction is not Direction.OUT or current.delivered_at is not None:
+                return
+            if current.state not in (JobState.PENDIENTE, JobState.ERROR):
+                return
+            server = self._server_of(current)
+            if server is None:
+                self._fail(current, "server_not_paired", "Ya no hay emparejamiento con el equipo de esa impresora.")
+                return
+            spool = self.store.spool_path(job.job_id)
+            if not spool or not Path(spool).is_file():
+                self._fail(current, "document_gone", "El documento no está en el spool.")
+                return
+            first = current.attempts == 0
+            if current.state is JobState.ERROR:
+                current = self.store.transition(job.job_id, JobState.PENDIENTE, record_event=False)
+            attempts = current.attempts + 1
+            # «Pudo llegar»: se conserva si un intento anterior pudo llegar.
+            prior_marker = self.store.submit_started_at(job.job_id)
+            self.store.transition(
+                job.job_id,
+                JobState.ENVIANDO,
+                attempts=attempts,
+                cups_submit_started_at=prior_marker or self._clock(),
+                record_event=first,
+                detail=f"enviando a {server['name']}",
+            )
+            meta = {
+                "printer": current.queue,
+                "format": current.format,
+                "category": current.category.value,
+                "title": current.title,
+                "sha256": current.sha256,
+                "size": current.size,
+                "options": {k: v for k, v in current.options.items() if not k.startswith("_")},
+                "expires_in": max(1.0, current.expires_at - self._clock()),
+                "user": current.origin_user,
+            }
+            if current.idempotency_key:
+                meta["idempotency_key"] = current.idempotency_key
+            try:
+                _, remote = self.network.client_for(server).put_job(current.job_id, meta, spool)
+            except CertificateMismatch as error:
+                self.store.transition(job.job_id, JobState.PENDIENTE, record_event=False)
+                self._fail(self._get(job.job_id), error.code, error.message, clear_marker=True)
+                LOGGER.error("trabajo %s: certificado de %s distinto del emparejado", job.job_id, server["name"])
+                return
+            except RemoteError as error:
+                fields: dict[str, Any] = {}
+                if isinstance(error, RemoteUnavailable) and not error.maybe_sent and not prior_marker:
+                    fields["cups_submit_started_at"] = None  # no llegó a conectar: seguro que no lo tiene
+                current = self.store.transition(job.job_id, JobState.PENDIENTE, record_event=False, **fields)
+                if error.retryable:
+                    message = error.message if isinstance(error, RemoteUnavailable) else f"{server['name']}: {error.message}"
+                    self._transient_failure(current, error.code, message, attempts=attempts)
+                    if isinstance(error, RemoteUnavailable):
+                        self.network.note_unreachable(server)
+                else:
+                    # El otro equipo contestó que no: seguro que no lo creó.
+                    self._fail(current, error.code, f"{server['name']}: {error.message}", clear_marker=True)
+                    LOGGER.error("trabajo %s rechazado por %s: %s", job.job_id, server["name"], error.message)
+                return
+            self._mirror(job.job_id, remote, server)
+            LOGGER.info("trabajo %s entregado a %s (%s)", job.job_id, server["name"], remote.get("state"))
+
+    def _fail(self, job: Job, code: str, message: str, *, clear_marker: bool = False) -> None:
+        fields: dict[str, Any] = {}
+        if clear_marker:
+            fields["cups_submit_started_at"] = None
+        self.store.transition(
+            job.job_id,
+            JobState.ERROR,
+            retryable=0,
+            error_code=code,
+            error_message=message,
+            next_attempt_at=None,
+            finished_at=self._clock(),
+            detail=message,
+            **fields,
+        )
+
+    def _mirror(self, job_id: str, remote: dict[str, Any], server: dict[str, Any]) -> None:
+        """Copia el estado que da el equipo que imprime. Debe llamarse con el cerrojo."""
+        current = self.store.get(job_id)
+        if current is None:
+            return
+        try:
+            target = JobState(str(remote.get("state")))
+        except ValueError:
+            return
+        err = remote.get("error") if isinstance(remote.get("error"), dict) else {}
+        info = {
+            "error_code": err.get("code"),
+            "error_message": err.get("message"),
+            "printer_message": remote.get("printer_message"),
+            "next_attempt_at": None,
+        }
+        name = server["name"]
+        if current.delivered_at is None:
+            if current.state is JobState.PENDIENTE:
+                current = self.store.transition(job_id, JobState.ENVIANDO, record_event=False)
+            if current.state is JobState.ERROR and current.retryable:
+                current = self.store.transition(job_id, JobState.PENDIENTE, record_event=False)
+                current = self.store.transition(job_id, JobState.ENVIANDO, record_event=False)
+            if current.state is not JobState.ENVIANDO:
+                return
+            current = self.store.transition(
+                job_id,
+                JobState.RECIBIDO,
+                delivered_at=self._clock(),
+                cups_submit_started_at=None,
+                detail=f"recibido por {name}",
+                **info,
+            )
+        if target is current.state:
+            changed = (
+                current.error_code != info["error_code"]
+                or (current.printer_message or None) != (info["printer_message"] or None)
+            )
+            if changed:
+                self.store.update_fields(job_id, **info)
+            return
+        if not can_transition(current.state, target):
+            return
+        extra: dict[str, Any] = {"retryable": 1 if (target is JobState.ERROR and remote.get("retryable")) else 0}
+        if target in TERMINAL_STATES or target is JobState.ERROR:
+            extra["finished_at"] = self._clock()
+        cups_id = remote.get("cups_job_id")
+        where = f" ({current.queue}-{cups_id})" if cups_id else ""
+        try:
+            self.store.transition(job_id, target, detail=f"{_STATE_DETAIL.get(target, target.value)} en {name}{where}", **info, **extra)
+        except PrintError as error:
+            LOGGER.debug("no se copia el estado de %s: %s", job_id, error.message)
+
+    def _poll_remote(self, job: Job) -> None:
+        server = self._server_of(job)
+        if server is None:
+            return
+        try:
+            remote = self.network.client_for(server).get_job(job.job_id)
+        except (RemoteUnavailable, CertificateMismatch):
+            return
+        except RemoteError as error:
+            if error.status not in (401, 404):
+                return
+            with self._dispatch_lock:
+                current = self.store.get(job.job_id)
+                if current is None or current.state in TERMINAL_STATES or current.state is JobState.ERROR:
+                    return
+                if error.status == 404:
+                    self._fail(current, "remote_job_lost", f"{server['name']} ya no tiene el trabajo; no se puede saber si se imprimió.")
+                else:
+                    self._fail(current, "not_authorized", f"{server['name']} retiró el permiso a este equipo; el trabajo puede imprimirse igualmente allí.")
+            return
+        with self._dispatch_lock:
+            self._mirror(job.job_id, remote, server)
+
+    def _remote_absent(self, job: Job) -> bool:
+        """True si el otro equipo confirma que no tiene el trabajo. Si lo tiene, se adopta su estado."""
+        server = self._server_of(job)
+        if server is None:
+            return True
+        try:
+            remote = self.network.client_for(server).get_job(job.job_id)
+        except (RemoteUnavailable, CertificateMismatch):
+            return False
+        except RemoteError as error:
+            return error.status == 404
+        self._mirror(job.job_id, remote, server)
+        return False
+
+    def _cancel_remote(self, job: Job) -> None:
+        """Avisa al otro equipo si el trabajo pudo llegar. Lanza PrintError si no se puede confirmar."""
+        if job.delivered_at is None and not self.store.submit_started_at(job.job_id):
+            return  # nunca salió de este equipo
+        server = self._server_of(job)
+        if server is None:
+            raise PrintError(
+                "server_not_paired",
+                "No se puede avisar al otro equipo: ya no está emparejado.",
+                status=409,
+            )
+        client = self.network.client_for(server)
+        try:
+            client.cancel_job(job.job_id)
+        except (RemoteUnavailable, CertificateMismatch) as error:
+            raise PrintError(
+                "server_unreachable",
+                f"No se puede confirmar la cancelación con {server['name']}: {error.message}",
+                status=503,
+                retryable=True,
+            ) from error
+        except RemoteError as error:
+            if error.status == 404 and job.delivered_at is None:
+                return  # el envío no llegó
+            if error.status == 409:
+                try:
+                    self._mirror(job.job_id, client.get_job(job.job_id), server)
+                except RemoteError:
+                    pass
+                raise PrintError("invalid_state", f"{server['name']}: {error.message}", status=409) from error
+            raise PrintError(error.code, f"{server['name']}: {error.message}", status=502) from error
+
     # -- vencimiento y limpieza -------------------------------------------
 
     def _expire(self, now: float) -> None:
         for job in self.store.expirable(now):
             with self._dispatch_lock:
                 current = self.store.get(job.job_id)
-                if current is None or current.cups_job_id is not None:
+                if current is None or current.cups_job_id is not None or current.delivered_at is not None:
                     continue
-                if self.store.submit_started_at(job.job_id):
+                if current.direction is Direction.OUT:
+                    if self.store.submit_started_at(job.job_id) and not self._remote_absent(current):
+                        continue  # pudo llegar al otro equipo: lo decide él
+                elif self.store.submit_started_at(job.job_id):
                     # Pudo llegar a CUPS: comprobarlo antes de declararlo vencido.
                     try:
                         if self._reconcile(current):
@@ -944,9 +1397,26 @@ def _validate_key(value: str | None) -> str | None:
     return text
 
 
-def _validate_category(value: str | None, info: PrinterInfo) -> Category:
+_STATE_DETAIL = {
+    JobState.EN_COLA: "en cola de CUPS",
+    JobState.IMPRIMIENDO: "imprimiendo",
+    JobState.COMPLETADO: "enviado a la impresora",
+    JobState.ERROR: "error",
+    JobState.CANCELADO: "cancelado",
+    JobState.EXPIRADO: "expirado",
+}
+
+
+def _detect_format(value: Any, document: SpooledDocument) -> str:
+    try:
+        return formats.normalize(value) or formats.detect(document.head)
+    except ValueError as error:
+        raise PrintError("unsupported_format", f"Formato no soportado: {error}.", status=415) from error
+
+
+def _validate_category(value: str | None, escpos_queue: bool) -> Category:
     if value is None or not str(value).strip():
-        return Category.TICKET if info.escpos else Category.DOCUMENTO
+        return Category.TICKET if escpos_queue else Category.DOCUMENTO
     try:
         return Category(str(value).strip().lower())
     except ValueError as error:

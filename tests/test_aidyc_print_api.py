@@ -44,10 +44,17 @@ class ApiTests(unittest.TestCase):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.connect(str(self.sock))
         conn.sock = s
-        conn.request(method, path, body=body, headers=headers or {})
-        resp = conn.getresponse()
-        data = json.loads(resp.read() or b"{}")
-        conn.close()
+        try:
+            try:
+                conn.request(method, path, body=body, headers=headers or {})
+            except (BrokenPipeError, ConnectionResetError):
+                # El servicio puede responder (413, 411…) y cerrar antes de
+                # que acabemos de enviar: la respuesta ya está en el socket.
+                pass
+            resp = conn.getresponse()
+            data = json.loads(resp.read() or b"{}")
+        finally:
+            conn.close()
         return resp.status, data
 
     def test_socket_permissions(self) -> None:

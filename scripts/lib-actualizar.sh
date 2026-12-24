@@ -8,7 +8,8 @@
 AIDYCOS_APT_PERFIL=(
   ca-certificates curl git python3 python3-pip python3-venv python3-setuptools
   qt6-wayland plymouth plymouth-themes python3-pil
-  system-config-printer cups cups-client python3-cups synaptic pkexec polkitd flatpak
+  system-config-printer cups cups-client python3-cups avahi-daemon avahi-utils openssl
+  synaptic pkexec polkitd flatpak
   adwaita-icon-theme hicolor-icon-theme adwaita-icon-theme-legacy
   librsvg2-common gvfs-fuse python3-gi-cairo swaybg bluez rfkill xdg-user-dirs
   gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0

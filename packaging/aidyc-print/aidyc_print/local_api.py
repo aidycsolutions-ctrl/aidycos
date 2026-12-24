@@ -1,12 +1,15 @@
 """API local: HTTP sobre el socket Unix ``/run/aidyc-print/aidyc-print.sock``.
 
 El acceso lo da el propio socket (``0660``, grupo ``aidyc-print``). Cada
-petición registra el usuario que la hizo (``SO_PEERCRED``). Contrato en
-``packaging/aidyc-print/README.md``.
+petición registra el usuario que la hizo (``SO_PEERCRED``). Las acciones de
+administración (compartir, aprobar o revocar equipos, emparejar) exigen además
+el grupo ``lpadmin``, el mismo que pide CUPS para administrar impresoras.
+Contrato en ``docs/aidyc-print/API.md``.
 """
 
 from __future__ import annotations
 
+import grp
 import json
 import logging
 import os
@@ -18,7 +21,7 @@ import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
 from .engine import PrintEngine
@@ -30,6 +33,8 @@ PREFIX = "/local/v1"
 META_HEADER = "AidyC-Job"
 MAX_META_BYTES = 8192
 MAX_JSON_BODY = 64 * 1024
+ADMIN_GROUP_ENV = "AIDYC_PRINT_ADMIN_GROUP"
+DEFAULT_ADMIN_GROUP = "lpadmin"
 
 
 class LocalApiServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -75,11 +80,13 @@ class _Handler(BaseHTTPRequestHandler):
         if cached is not None:
             return cached
         user = ""
+        self._uid: int | None = None
         try:
             raw = self.connection.getsockopt(
                 socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
             )
             _pid, uid, _gid = struct.unpack("3i", raw)
+            self._uid = uid
             try:
                 user = pwd.getpwuid(uid).pw_name
             except KeyError:
@@ -88,6 +95,26 @@ class _Handler(BaseHTTPRequestHandler):
             user = "desconocido"
         self._user = user
         return user
+
+    def _require_admin(self) -> str:
+        """Usuario de la petición si es administrador de impresoras (o root)."""
+        user = self._peer_user()
+        uid = getattr(self, "_uid", None)
+        if uid == 0:
+            return user
+        group = os.environ.get(ADMIN_GROUP_ENV) or DEFAULT_ADMIN_GROUP
+        try:
+            entry = pwd.getpwuid(uid) if uid is not None else None
+            gid = grp.getgrnam(group).gr_gid
+        except KeyError:
+            entry = None
+        if entry is not None and gid in os.getgrouplist(entry.pw_name, entry.pw_gid):
+            return user
+        raise PrintError(
+            "forbidden",
+            f"Esta acción es de administración: el usuario debe estar en el grupo {group}.",
+            status=403,
+        )
 
     def _send_json(self, status: int, payload: Any) -> None:
         body = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
@@ -102,13 +129,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _route(self, method: str) -> None:
         url = urlsplit(self.path)
-        parts = [p for p in url.path.split("/") if p]
+        parts = [unquote(p) for p in url.path.split("/") if p]
         query = parse_qs(url.query)
         try:
             if parts[:2] != ["local", "v1"]:
                 raise PrintError("not_found", "Ruta desconocida.", status=404)
             handler = self._dispatch(method, parts[2:])
             handler(query)
+            if not getattr(self, "_body_consumed", False) and (self._content_length() or 0) > 0:
+                # Cuerpo que la ruta no usa: no se puede reutilizar la conexión.
+                self.close_connection = True
         except PrintError as error:
             self._drain_body()
             self._send_error(error)
@@ -125,10 +155,26 @@ class _Handler(BaseHTTPRequestHandler):
             ("POST", ("print",)): self._print,
             ("GET", ("jobs",)): self._jobs,
             ("POST", ("test-page",)): self._test_page,
+            ("GET", ("servers",)): self._servers,
+            ("POST", ("servers",)): self._pair_start,
+            ("POST", ("discover",)): self._discover,
+            ("GET", ("shares",)): self._shares,
+            ("GET", ("pairing",)): self._pairing,
+            ("GET", ("devices",)): self._devices,
         }
         key = (method, tuple(rest))
         if key in routes:
             return routes[key]
+        if len(rest) == 2 and rest[0] == "shares" and method in ("PUT", "DELETE"):
+            return lambda q: self._share(rest[1], method == "PUT")
+        if len(rest) == 2 and rest[0] == "servers" and method == "DELETE":
+            return lambda q: self._forget(rest[1])
+        if len(rest) == 3 and rest[0] == "servers" and rest[2] == "pair-check" and method == "POST":
+            return lambda q: self._pair_check(rest[1])
+        if len(rest) == 3 and rest[0] == "pairing" and method == "POST" and rest[2] in ("approve", "reject"):
+            return lambda q: self._decide(rest[1], rest[2] == "approve")
+        if len(rest) == 2 and rest[0] == "devices" and method == "DELETE":
+            return lambda q: self._revoke(rest[1])
         if len(rest) == 2 and rest[0] == "jobs" and method == "GET":
             return lambda q: self._job(rest[1])
         if len(rest) == 3 and rest[0] == "jobs" and method == "POST":
@@ -143,6 +189,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         self._route("POST")
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._route("PUT")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._route("DELETE")
 
     def _content_length(self) -> int | None:
         value = self.headers.get("Content-Length")
@@ -165,6 +217,7 @@ class _Handler(BaseHTTPRequestHandler):
         if length > MAX_JSON_BODY:
             raise PrintError("too_large", "Cuerpo JSON demasiado grande.", status=413)
         raw = self.rfile.read(length) if length else b"{}"
+        self._body_consumed = True
         try:
             data = json.loads(raw.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -190,9 +243,13 @@ class _Handler(BaseHTTPRequestHandler):
     def _status(self, _query) -> None:
         self._send_json(200, self.server.engine.status())
 
-    def _printers(self, _query) -> None:
-        printers = self.server.engine.printers()
-        self._send_json(200, {"printers": [p.to_dict() for p in printers]})
+    def _printers(self, query) -> None:
+        engine = self.server.engine
+        printers = engine.printers()
+        payload: dict[str, Any] = {"printers": [p.to_dict() for p in printers]}
+        if query.get("remote", ["0"])[0] in ("1", "true") and engine.network is not None:
+            payload["remote"] = engine.network.remote_printers(refresh=True)
+        self._send_json(200, payload)
 
     def _print(self, _query) -> None:
         engine = self.server.engine
@@ -216,6 +273,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise PrintError("length_required", "Falta Content-Length.", status=411)
         if length > engine.config.max_document_bytes:
             raise PrintError("too_large", "El documento supera el tamaño máximo.", status=413)
+        self._body_consumed = True
         document = engine.spool_stream(self.rfile, length)
         job, created = engine.submit(
             document,
@@ -261,6 +319,60 @@ class _Handler(BaseHTTPRequestHandler):
     def _resend(self, job_id: str) -> None:
         job = self.server.engine.resend(job_id, origin_user=self._peer_user())
         self._send_json(201, {"job": job.to_dict(), "created": True})
+
+    # -- red -------------------------------------------------------------
+
+    def _network(self):
+        network = self.server.engine.network
+        if network is None:
+            raise PrintError("network_disabled", "La impresión en red no está activa.", status=503)
+        return network
+
+    def _servers(self, _query) -> None:
+        self._send_json(200, {"servers": self._network().servers()})
+
+    def _discover(self, _query) -> None:
+        self._send_json(200, {"servers": self._network().discover()})
+
+    def _pair_start(self, _query) -> None:
+        user = self._require_admin()
+        body = self._json_body()
+        result = self._network().pair_start(str(body.get("address") or ""), by=user)
+        self._send_json(202, result)
+
+    def _pair_check(self, server_ref: str) -> None:
+        self._require_admin()
+        self._send_json(200, self._network().pair_check(server_ref))
+
+    def _forget(self, server_ref: str) -> None:
+        user = self._require_admin()
+        self._network().forget(server_ref, by=user)
+        self._send_json(200, {"ok": True})
+
+    def _shares(self, _query) -> None:
+        self._send_json(200, {"shares": self._network().shares()})
+
+    def _share(self, queue: str, enable: bool) -> None:
+        user = self._require_admin()
+        network = self._network()
+        shares = network.share(queue, by=user) if enable else network.unshare(queue, by=user)
+        self._send_json(200, {"shares": shares, "lan": network.status()})
+
+    def _pairing(self, _query) -> None:
+        self._require_admin()
+        self._send_json(200, {"requests": self._network().pair_requests()})
+
+    def _decide(self, ref: str, approve: bool) -> None:
+        user = self._require_admin()
+        self._send_json(200, self._network().decide(ref, approve=approve, by=user))
+
+    def _devices(self, _query) -> None:
+        self._send_json(200, {"devices": self._network().devices()})
+
+    def _revoke(self, device_id: str) -> None:
+        user = self._require_admin()
+        self._network().revoke(device_id, by=user)
+        self._send_json(200, {"ok": True})
 
     def _test_page(self, _query) -> None:
         body = self._json_body()

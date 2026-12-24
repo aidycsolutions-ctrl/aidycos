@@ -87,7 +87,7 @@ EOF
 
 ensure_packages() {
   local missing=() pkg
-  for pkg in cups cups-client python3-cups; do
+  for pkg in cups cups-client python3-cups avahi-daemon avahi-utils openssl; do
     dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -q "install ok installed" \
       || missing+=("${pkg}")
   done
