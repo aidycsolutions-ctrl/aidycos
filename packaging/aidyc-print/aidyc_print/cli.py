@@ -231,6 +231,9 @@ def _run(args: argparse.Namespace, client: Client) -> int:
         print(f"  estado: {_state(job)} · intentos: {job['attempts']}")
         if job.get("error"):
             print(f"  error: {job['error']['message']}")
+        if job.get("next_attempt_at") and job["state"] in ("PENDIENTE", "RECIBIDO", "ERROR"):
+            when = time.strftime("%H:%M:%S", time.localtime(job["next_attempt_at"]))
+            print(f"  próximo intento: {when}")
         if job.get("printer_message"):
             print(f"  impresora dice: {job['printer_message']}")
         if job.get("can_resend"):

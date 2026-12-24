@@ -757,4 +757,5 @@ class Store:
             resent_from=row["resent_from"],
             spool_available=bool(row["spool_path"]),
             delivered_at=row["delivered_at"],
+            next_attempt_at=row["next_attempt_at"],
         )

@@ -143,6 +143,7 @@ class Job:
     resent_from: str | None
     spool_available: bool
     delivered_at: float | None = None  # entregado al equipo que imprime (solo «out»)
+    next_attempt_at: float | None = None  # próximo reintento, si está esperando
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -178,6 +179,7 @@ class Job:
             "finished_at": self.finished_at,
             "resent_from": self.resent_from,
             "delivered_at": self.delivered_at,
+            "next_attempt_at": self.next_attempt_at,
             "can_resend": self.state in RESENDABLE_STATES and self.spool_available,
         }
 

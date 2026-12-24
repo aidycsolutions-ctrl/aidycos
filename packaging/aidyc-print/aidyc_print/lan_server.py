@@ -147,8 +147,15 @@ class _Handler(BaseHTTPRequestHandler):
             if not getattr(self, "_body_consumed", False) and (self._content_length() or 0) > 0:
                 # Cuerpo que la ruta no usa: no se puede reutilizar la conexión.
                 self.close_connection = True
+        except (ConnectionError, ssl.SSLError, socket.timeout) as error:
+            # El otro equipo cortó a mitad (red caída, apagado): nada que responder.
+            LOGGER.info("conexión cortada por %s durante %s %s: %s", self._address(), method, url.path, error)
+            self.close_connection = True
+            return
         except PrintError as error:
             self.close_connection = True
+            if error.code == "incomplete_body":
+                LOGGER.info("%s cortó el envío de %s a medias; no se registra nada", self._address(), url.path)
             headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else None
             if error.status == 429:
                 headers = {"Retry-After": "5"}

@@ -1,7 +1,8 @@
 # AidyC Print — Diagnóstico y propuesta de arquitectura
 
-Estado: **aprobado** el 2026-12-23 con los ajustes de la sección 0. Fase 1 aprobada;
-Fase 2 implementada el 2026-12-24, pendiente de aprobación (§0.2).
+Estado: **aprobado** el 2026-12-23 con los ajustes de la sección 0. Fase 1 aprobada.
+Fases 2 y 3 implementadas el 2026-12-24 (§0.2 y §0.3); el usuario pidió avanzar a la 3
+sin haber informado aún de la prueba de la 2 entre dos equipos físicos.
 Revisado sobre `main` en `209631e`.
 
 ---
@@ -165,6 +166,27 @@ Decisiones tomadas durante la implementación:
   estado cada 2 s (una conexión TLS por consulta). Si una impresora se queda horas
   detenida con un trabajo, conviene espaciar las consultas.
 
+### 0.3 Estado de la Fase 3 (2026-12-24)
+
+- **Outbox en su propio hilo** con su propio cerrojo. Antes, la entrega a otro equipo
+  y CUPS compartían hilo y cerrojo: un equipo apagado (hasta 10 s por intento) retrasaba
+  los tickets locales. Ahora no (prueba `test_slow_network_never_delays_local_printing`).
+- **Un equipo que no responde se intenta una vez por vuelta**, no una vez por trabajo
+  pendiente; los demás trabajos hacia él reciben el mismo próximo intento y el mismo aviso.
+- **Proxy de pruebas** (`FlakyProxy` en `tests/test_aidyc_print_red.py`) entre los dos
+  equipos, que corta antes del TLS, a mitad del documento, tras la petición perdiendo la
+  respuesta, o retrasa la respuesta más que el tiempo de espera. En todos los casos y
+  encadenándolos todos: un solo trabajo en el servidor y uno solo en CUPS.
+- **El servidor no registra nada si el documento llega cortado** y no deja restos en el
+  spool; un corte de red ya no deja una traza de error en el log, solo una línea informativa.
+- **Sin tickets de sesión TLS 1.3** en el servidor (`num_tickets = 0`): cada petición
+  abre su conexión y no reanuda sesiones; así no gasta bytes ni CPU en ellos.
+- `next_attempt_at` en la API y en `aidyc-print job`.
+- Cubierto también: reinicio del cliente con trabajos pendientes, caída del servidor entre
+  «enviar a CUPS» y «guardar el id», espera creciente hasta el tope, respuesta
+  reintentable (429) frente a definitiva (415), cancelar tras perder la respuesta y
+  cancelar algo que ya terminó allí (409 con el estado real).
+
 ---
 
 ## 2. Propuesta de arquitectura
@@ -249,7 +271,7 @@ ERROR (reintentable) → PENDIENTE | RECIBIDO
 ```
 
 Un trabajo local (Fase 1) nace en `RECIBIDO`: el servicio ya lo tiene en disco.
-`PENDIENTE` y `ENVIANDO` son del trabajo que sale hacia otro equipo (Fase 3).
+`PENDIENTE` y `ENVIANDO` son del trabajo que sale hacia otro equipo (desde la Fase 2).
 
 Categorías y caducidad: `ticket` y `comanda` 2 h; `factura` y `documento` 24 h.
 Si el módulo no indica categoría: `ticket` para colas ESC/POS y `documento` para el resto.
@@ -586,7 +608,7 @@ reposo y con 100 tickets seguidos.
 | 0 | Este documento | Aprobado |
 | 1 | `models`, `store`, `cups_local`, `escpos`, servicio systemd y CLI local | Imprime en una cola local por la API local; pruebas con `FakeCups` y con CUPS real (**aprobada**) |
 | 2 | `lan_server`, `discovery`, emparejamiento básico, `API.md` | Dos instancias se descubren e imprimen entre sí (**hecho, pendiente de aprobación**; §0.2) |
-| 3 | `outbox`, reintentos, idempotencia, reconciliación | Todas las pruebas de red y de idempotencia en verde |
+| 3 | `outbox`, reintentos, idempotencia, reconciliación | Todas las pruebas de red y de idempotencia en verde (**hecho, pendiente de aprobación**; §0.3) |
 | 4 | Backend CUPS `aidycprint`, biblioteca `aidyc_print`, prueba con AidyC POS | Una factura del POS sale en la térmica de otro PC sin recompilar AidyC |
 | 5 | Configuración → Impresoras ampliada | Todas las acciones del punto 8 del enunciado desde la UI |
 | 6 | Endurecimiento, límites, pruebas de integración, medición en equipo modesto | RSS < 40 MB, CPU en reposo ≈ 0 |

@@ -1,7 +1,13 @@
 """Motor de AidyC Print: recibe trabajos, los entrega a CUPS y sigue su estado.
 
-Un solo hilo («despachador») habla con CUPS. Cuando no hay trabajos activos
-duerme hasta el próximo reintento o vencimiento: en reposo no gasta CPU.
+Dos hilos, cada uno con su cerrojo:
+
+* el **despachador** habla con CUPS (trabajos ``local`` e ``in``);
+* el **outbox** entrega los trabajos ``out`` a otros equipos y sigue su estado.
+
+Así un equipo apagado o una red lenta nunca retrasan un ticket en la impresora
+de este equipo. Sin trabajos activos los dos duermen hasta el próximo reintento
+o vencimiento: en reposo no gastan CPU.
 
 Reglas que garantizan que nada se imprima dos veces:
 
@@ -114,6 +120,9 @@ class PrintEngine:
         self._stop = threading.Event()
         self._dispatch_lock = threading.RLock()
         self._thread: threading.Thread | None = None
+        self._outbox_wake = threading.Event()
+        self._outbox_lock = threading.RLock()
+        self._outbox_thread: threading.Thread | None = None
         self._last_spool_clean = 0.0
         self._queue_cache: tuple[float, list[CupsQueue]] | None = None
         self._snapshot_path = spool_dir.parent / "queues.json"
@@ -144,35 +153,51 @@ class PrintEngine:
         if self._thread is not None:
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="aidyc-print-despacho", daemon=True)
+        self._thread = threading.Thread(
+            target=self._loop, args=("despachador", self._run_local_once, self._wake),
+            name="aidyc-print-despacho", daemon=True,
+        )
         self._thread.start()
+        self._outbox_thread = threading.Thread(
+            target=self._loop, args=("outbox", self.run_outbox_once, self._outbox_wake),
+            name="aidyc-print-outbox", daemon=True,
+        )
+        self._outbox_thread.start()
 
     def stop(self, timeout: float = 10.0) -> None:
         self._stop.set()
         self._wake.set()
-        if self._thread is not None:
-            self._thread.join(timeout)
-            self._thread = None
+        self._outbox_wake.set()
+        for thread in (self._thread, self._outbox_thread):
+            if thread is not None:
+                thread.join(timeout)
+        self._thread = self._outbox_thread = None
 
     def wake(self) -> None:
         self._wake.set()
+        self._outbox_wake.set()
 
-    def _run(self) -> None:
-        LOGGER.info("despachador iniciado")
+    def _loop(self, name: str, step, event: threading.Event) -> None:
+        LOGGER.info("%s iniciado", name)
         while not self._stop.is_set():
             try:
-                delay = self.run_once()
+                delay = step()
             except Exception:  # el hilo no debe morir nunca
-                LOGGER.exception("error inesperado en el despachador")
+                LOGGER.exception("error inesperado en el %s", name)
                 delay = self.config.poll_interval_s
-            self._wake.wait(delay)
-            self._wake.clear()
-        LOGGER.info("despachador detenido")
+            event.wait(delay)
+            event.clear()
+        LOGGER.info("%s detenido", name)
 
     def run_once(self) -> float | None:
-        """Una vuelta del despachador. Devuelve cuánto dormir (None = hasta que lo despierten)."""
+        """Una vuelta de los dos hilos (lo usan las pruebas). Devuelve cuánto dormir."""
+        delays = [d for d in (self._run_local_once(), self.run_outbox_once()) if d is not None]
+        return min(delays) if delays else None
+
+    def _run_local_once(self) -> float | None:
+        """Una vuelta del despachador (CUPS). Devuelve cuánto dormir (None = hasta que lo despierten)."""
         now = self._clock()
-        self._expire(now)
+        self._expire(now, outbox=False)
         for job in self.store.due_for_cups(now):
             if self._stop.is_set():
                 break
@@ -180,20 +205,47 @@ class PrintEngine:
         active = self.store.list_jobs(states=AT_CUPS_STATES, limit=1000)
         for job in active:
             self._poll(job)
-        remote_active = False
-        if self.network is not None:
-            for job in self.store.due_for_delivery(now):
-                if self._stop.is_set():
-                    break
-                self._deliver(job)
-            for job in self.store.remote_active():
-                remote_active = True
-                self._poll_remote(job)
         if now - self._last_spool_clean >= SPOOL_CLEAN_EVERY_S:
             self._clean_spool(now)
             self._last_spool_clean = now
-        if remote_active or self.store.list_jobs(states=AT_CUPS_STATES, limit=1):
+        if any(job.direction is not Direction.OUT for job in self.store.list_jobs(states=AT_CUPS_STATES, limit=1000)):
             return self.config.poll_interval_s
+        return self._until_next_wakeup()
+
+    def run_outbox_once(self) -> float | None:
+        """Una vuelta del outbox: entrega, sigue y caduca los trabajos hacia otros equipos."""
+        if self.network is None:
+            return None
+        now = self._clock()
+        self._expire(now, outbox=True)
+        # Un equipo que no responde se intenta una vez por vuelta, no una vez por trabajo.
+        down: dict[str, Job] = {}
+        for job in self.store.due_for_delivery(now):
+            if self._stop.is_set():
+                break
+            server_id = job.printer_id.rpartition("/")[0]
+            failed = down.get(server_id)
+            if failed is not None:
+                self.store.update_fields(
+                    job.job_id,
+                    next_attempt_at=failed.next_attempt_at,
+                    error_code=failed.error_code,
+                    error_message=failed.error_message,
+                )
+                continue
+            if self._deliver(job):
+                down[server_id] = self._get(job.job_id)
+        remote_active = False
+        for job in self.store.remote_active():
+            if self._stop.is_set():
+                break
+            remote_active = True
+            self._poll_remote(job)
+        if remote_active:
+            return self.config.poll_interval_s
+        return self._until_next_wakeup()
+
+    def _until_next_wakeup(self) -> float | None:
         wakeup = self.store.next_wakeup()
         if wakeup is None:
             return None
@@ -755,7 +807,9 @@ class PrintEngine:
         return job
 
     def cancel(self, job_id: str, *, by_user: str = "") -> Job:
-        with self._dispatch_lock:
+        direction = self._get(job_id).direction  # no cambia nunca
+        lock = self._outbox_lock if direction is Direction.OUT else self._dispatch_lock
+        with lock:
             job = self._get(job_id)
             if job.state in TERMINAL_STATES or (job.state is JobState.ERROR and not job.retryable):
                 raise PrintError(
@@ -1080,21 +1134,22 @@ class PrintEngine:
         server = self.store.get_server(job.printer_id.rpartition("/")[0])
         return server if server and server["token"] else None
 
-    def _deliver(self, job: Job) -> None:
-        with self._dispatch_lock:
+    def _deliver(self, job: Job) -> bool:
+        """Entrega un trabajo. Devuelve True si el otro equipo no respondió."""
+        with self._outbox_lock:
             current = self.store.get(job.job_id)
             if current is None or current.direction is not Direction.OUT or current.delivered_at is not None:
-                return
+                return False
             if current.state not in (JobState.PENDIENTE, JobState.ERROR):
-                return
+                return False
             server = self._server_of(current)
             if server is None:
                 self._fail(current, "server_not_paired", "Ya no hay emparejamiento con el equipo de esa impresora.")
-                return
+                return False
             spool = self.store.spool_path(job.job_id)
             if not spool or not Path(spool).is_file():
                 self._fail(current, "document_gone", "El documento no está en el spool.")
-                return
+                return False
             first = current.attempts == 0
             if current.state is JobState.ERROR:
                 current = self.store.transition(job.job_id, JobState.PENDIENTE, record_event=False)
@@ -1128,7 +1183,7 @@ class PrintEngine:
                 self.store.transition(job.job_id, JobState.PENDIENTE, record_event=False)
                 self._fail(self._get(job.job_id), error.code, error.message, clear_marker=True)
                 LOGGER.error("trabajo %s: certificado de %s distinto del emparejado", job.job_id, server["name"])
-                return
+                return False
             except RemoteError as error:
                 fields: dict[str, Any] = {}
                 if isinstance(error, RemoteUnavailable) and not error.maybe_sent and not prior_marker:
@@ -1139,13 +1194,15 @@ class PrintEngine:
                     self._transient_failure(current, error.code, message, attempts=attempts)
                     if isinstance(error, RemoteUnavailable):
                         self.network.note_unreachable(server)
+                        return True
                 else:
                     # El otro equipo contestó que no: seguro que no lo creó.
                     self._fail(current, error.code, f"{server['name']}: {error.message}", clear_marker=True)
                     LOGGER.error("trabajo %s rechazado por %s: %s", job.job_id, server["name"], error.message)
-                return
+                return False
             self._mirror(job.job_id, remote, server)
             LOGGER.info("trabajo %s entregado a %s (%s)", job.job_id, server["name"], remote.get("state"))
+            return False
 
     def _fail(self, job: Job, code: str, message: str, *, clear_marker: bool = False) -> None:
         fields: dict[str, Any] = {}
@@ -1227,7 +1284,7 @@ class PrintEngine:
         except RemoteError as error:
             if error.status not in (401, 404):
                 return
-            with self._dispatch_lock:
+            with self._outbox_lock:
                 current = self.store.get(job.job_id)
                 if current is None or current.state in TERMINAL_STATES or current.state is JobState.ERROR:
                     return
@@ -1236,7 +1293,7 @@ class PrintEngine:
                 else:
                     self._fail(current, "not_authorized", f"{server['name']} retiró el permiso a este equipo; el trabajo puede imprimirse igualmente allí.")
             return
-        with self._dispatch_lock:
+        with self._outbox_lock:
             self._mirror(job.job_id, remote, server)
 
     def _remote_absent(self, job: Job) -> bool:
@@ -1287,9 +1344,12 @@ class PrintEngine:
 
     # -- vencimiento y limpieza -------------------------------------------
 
-    def _expire(self, now: float) -> None:
+    def _expire(self, now: float, *, outbox: bool) -> None:
+        lock = self._outbox_lock if outbox else self._dispatch_lock
         for job in self.store.expirable(now):
-            with self._dispatch_lock:
+            if (job.direction is Direction.OUT) is not outbox:
+                continue
+            with lock:
                 current = self.store.get(job.job_id)
                 if current is None or current.cups_job_id is not None or current.delivered_at is not None:
                     continue

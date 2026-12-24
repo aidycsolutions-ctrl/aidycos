@@ -202,13 +202,17 @@ con probabilidad de 1 entre un millón. Las solicitudes vencen a los 10 minutos.
 
 ## 6. Entrega a otro equipo (qué hace el cliente)
 
+La hace un hilo propio (outbox), separado del que habla con CUPS: un equipo apagado
+o una red lenta no retrasan la impresión en las impresoras de este equipo.
+
 1. `POST /local/v1/print` con `printer` = `<equipo>/<cola>` → trabajo `PENDIENTE`, con el documento en disco.
 2. El despachador marca «pudo llegar», pasa a `ENVIANDO` y hace `PUT /v1/jobs/{job_id}`.
 3. Respuesta `201`/`200` → `RECIBIDO` (y el estado que dé el servidor). Desde ahí sondea
    `GET /v1/jobs/{id}` cada 2 s mientras el trabajo está activo.
-4. Sin respuesta → vuelve a `PENDIENTE` y reintenta (2, 5, 15, 30 y 60 s). Repetir el `PUT`
-   con el mismo `job_id` nunca crea otro trabajo. Si ni siquiera conectó, se sabe que no
-   llegó.
+4. Sin respuesta → vuelve a `PENDIENTE` y reintenta (2, 5, 15, 30 y luego cada 60 s hasta
+   que caduque). Repetir el `PUT` con el mismo `job_id` nunca crea otro trabajo. Si ni
+   siquiera conectó (ni TLS), se sabe que no llegó. Un equipo que no responde se intenta
+   una vez por vuelta, no una vez por trabajo; `next_attempt_at` dice cuándo será el próximo.
 5. Error definitivo (`401`, `404`, `415`, `422`…) → `ERROR` con el mensaje del otro equipo.
 6. Si vence y pudo llegar, primero pregunta al otro equipo: si lo tiene, adopta su
    estado; si no responde, **no lo declara EXPIRADO**; si confirma que no lo tiene → `EXPIRADO`.

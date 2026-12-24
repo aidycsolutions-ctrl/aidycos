@@ -86,6 +86,9 @@ def server_context(cert: Path, key: Path) -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(str(cert), str(key))
+    # Cada petición abre su conexión y no reanuda sesiones: los tickets de
+    # TLS 1.3 solo gastarían bytes y CPU.
+    context.num_tickets = 0
     return context
 
 
