@@ -573,15 +573,18 @@ install_jugoo() {
           pending_reason="cambios-locales"
           echo "Aviso: el checkout activo de Jugoo (${configured_source}) tiene cambios sin guardar;" >&2
           echo "no se mezcla Jugoo de GitHub (${upstream_sha:0:8}). El resto del perfil sigue." >&2
+          echo "Para ponerla al día guardando esos cambios en una rama: aidycos-jugoo-al-dia" >&2
         elif ! git -C "${configured_source}" merge-tree --write-tree --name-only \
           --no-messages HEAD "${upstream_ref}" >/dev/null 2>&1; then
           pending_reason="conflictos"
           echo "Aviso: Jugoo de GitHub (${upstream_sha:0:8}) choca con la integración local en ${configured_source}." >&2
-          echo "No se toca el checkout; fusiónalo a mano (scripts/sync-carlos-upstream.sh --log). El resto del perfil sigue." >&2
+          echo "No se toca el checkout. El resto del perfil sigue. Para poner la barra en Jugoo de GitHub" >&2
+          echo "guardando lo tuyo en una rama: aidycos-jugoo-al-dia (o fusiona a mano)." >&2
         elif ! git -C "${configured_source}" merge --no-edit "${upstream_ref}"; then
           git -C "${configured_source}" merge --abort >/dev/null 2>&1 || true
           pending_reason="conflictos"
           echo "Aviso: no se pudo fusionar Jugoo de GitHub (${upstream_sha:0:8}); el checkout quedó como estaba." >&2
+          echo "Para ponerla al día guardando lo tuyo en una rama: aidycos-jugoo-al-dia" >&2
         fi
         if [[ -n "${pending_reason}" ]]; then
           mkdir -p "$(dirname "${jugoo_pending_file}")"
@@ -905,6 +908,8 @@ sudo install -D -m 0644 \
 sudo install -m 0755 "${ROOT}/scripts/aidycos-onlyoffice" /usr/local/bin/aidycos-onlyoffice
 sudo install -m 0755 "${ROOT}/scripts/aidycos-cajon" /usr/local/bin/aidycos-cajon
 install -D -m 0755 "${ROOT}/scripts/aidycos-cajon" "${HOME}/.local/bin/aidycos-cajon"
+# Pone al día la barra cuando su checkout no aceptó Jugoo de GitHub solo.
+install -D -m 0755 "${ROOT}/scripts/aidycos-jugoo-al-dia" "${HOME}/.local/bin/aidycos-jugoo-al-dia"
 
 # Xprinter STMicro 0483:070b: CUPS/libusb dejan el endpoint en STALL.
 # usblp + sin autosuspend permite escribir ESC/POS en /dev/usb/lp* sin sudo.

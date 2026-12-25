@@ -380,7 +380,7 @@ if [[ "${aidycos_changed}" != 1 && "${jugoo_changed}" != 1 ]]; then
   if [[ -z "${INVOCATION_ID:-}" && ! -t 0 ]] && command -v notify-send >/dev/null 2>&1; then
     up_to_date="Ya está actualizado (${latest:0:8})."
     if [[ -n "${jugoo_pending}" ]]; then
-      up_to_date+=" Jugoo de GitHub (${jugoo_pending:0:8}) no se fusionó con tu checkout de Jugoo: hay que hacerlo a mano."
+      up_to_date+=" Jugoo de GitHub (${jugoo_pending:0:8}) no se fusionó con tu checkout de Jugoo. Ejecuta aidycos-jugoo-al-dia para ponerla al día (guarda tus cambios en una rama)."
     fi
     notify-send -a AidyCOS "AidyCOS" "${up_to_date}" || true
   fi
@@ -610,7 +610,7 @@ terminar() {
   reiniciar="\$(motivos reiniciar)"
   sesion="\$(motivos sesion)"
   if [[ -s "\${JUGOO_PENDING}" ]]; then
-    extra=" Jugoo no se tocó: tu checkout tiene cambios o conflictos con GitHub (ver update.log)."
+    extra=" Jugoo no se tocó: tu checkout tiene cambios o conflictos con GitHub. Ejecuta aidycos-jugoo-al-dia para ponerla al día sin perderlos."
   fi
   # Ya no queda nada en curso: la pregunta no debe retener la contraseña ni
   # bloquear otra actualización.

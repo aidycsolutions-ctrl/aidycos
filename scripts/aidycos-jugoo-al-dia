@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Pone al día la barra Jugoo cuando la actualización de AidyCOS no pudo:
+# el checkout de la barra (~/.config/jugoo) tenía cambios sin guardar, estaba
+# en otra rama o chocaba con Jugoo de GitHub.
+#
+# No borra nada. Los cambios sin guardar y los commits propios quedan en una
+# rama «guardado/barra-<fecha>» (o en la rama donde ya estaban), y la barra
+# pasa al main de GitHub, el mismo que instala AidyCOS en los demás equipos.
+#
+# Uso:
+#   aidycos-jugoo-al-dia          # explica lo que hará y pregunta
+#   aidycos-jugoo-al-dia --si     # sin preguntar
+set -euo pipefail
+
+JUGOO_URL="${AIDYCOS_JUGOO_URL:-https://github.com/aidycsolutions-ctrl/jugoo.git}"
+JUGOO_REF="${AIDYCOS_JUGOO_REF:-main}"
+CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
+PENDING="${DATA_HOME}/aidycos/jugoo-pendiente"
+UPSTREAM="refs/remotes/aidycos-update/${JUGOO_REF}"
+
+si=0
+case "${1:-}" in
+  --si|-y|--yes) si=1 ;;
+  "") ;;
+  -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "Opción desconocida: $1" >&2; exit 2 ;;
+esac
+
+bar=""
+if [[ -r "${CONFIG_HOME}/aidycos/jugoo-source" ]]; then
+  IFS= read -r bar <"${CONFIG_HOME}/aidycos/jugoo-source" || true
+fi
+bar="${bar:-${CONFIG_HOME}/jugoo}"
+
+if [[ ! -f "${bar}/shell/__main__.py" ]]; then
+  echo "No hay barra Jugoo en ${bar}." >&2
+  exit 1
+fi
+if [[ -e "${bar}/.aidycos-managed" ]] || ! git -C "${bar}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "La barra de ${bar} es la copia que gestiona AidyCOS: se pone al día sola con «Actualizar AidyCOS»."
+  rm -f -- "${PENDING}"
+  exit 0
+fi
+
+g() { git -C "${bar}" "$@"; }
+
+echo "Descargando Jugoo de GitHub (${JUGOO_REF})…"
+g fetch --quiet "${JUGOO_URL}" "+refs/heads/${JUGOO_REF}:${UPSTREAM}"
+target="$(g rev-parse "${UPSTREAM}")"
+
+branch="$(g symbolic-ref --quiet --short HEAD || true)"
+dirty="$(g status --porcelain)"
+
+if [[ "${branch}" == "${JUGOO_REF}" && -z "${dirty}" ]] && g merge-base --is-ancestor "${target}" HEAD; then
+  echo "La barra ya está al día (${target:0:8})."
+  rm -f -- "${PENDING}"
+  exit 0
+fi
+
+# ¿Dónde queda lo que hay ahora en la barra?
+stamp="$(date +%Y%m%d-%H%M%S)"
+save_branch=""
+own_on_main=0
+if [[ -n "${dirty}" ]]; then
+  save_branch="guardado/barra-${stamp}"
+elif [[ "${branch}" == "${JUGOO_REF}" ]] && ! g merge-base --is-ancestor HEAD "${target}"; then
+  # main tiene commits que GitHub no: se guardan antes de alinearlo.
+  own_on_main=1
+  save_branch="guardado/barra-${stamp}"
+elif [[ -z "${branch}" ]] && ! g merge-base --is-ancestor HEAD "${target}"; then
+  save_branch="guardado/barra-${stamp}"
+fi
+
+# main puede estar en otra carpeta (worktree). Si está limpia se suelta;
+# sus archivos no cambian, solo deja de estar en la rama.
+other_wt=""
+while IFS= read -r line; do
+  case "${line}" in
+    "worktree "*) wt="${line#worktree }" ;;
+    "branch refs/heads/${JUGOO_REF}")
+      if [[ "$(readlink -m -- "${wt}")" != "$(readlink -m -- "$(g rev-parse --show-toplevel)")" ]]; then
+        other_wt="${wt}"
+      fi ;;
+  esac
+done < <(g worktree list --porcelain)
+if [[ -n "${other_wt}" && -n "$(git -C "${other_wt}" status --porcelain 2>/dev/null)" ]]; then
+  echo "La rama ${JUGOO_REF} está abierta en ${other_wt} con cambios sin guardar." >&2
+  echo "Guárdalos o cámbiala de rama allí y vuelve a ejecutar esto." >&2
+  exit 1
+fi
+
+echo
+echo "Barra: ${bar} (rama ${branch:-ninguna})"
+[[ -n "${dirty}" ]] && echo "  - Cambios sin guardar: se guardan como commit en ${save_branch}."
+[[ "${own_on_main}" == 1 ]] && echo "  - Commits propios en ${JUGOO_REF}: quedan en ${save_branch}."
+[[ -n "${branch}" && "${branch}" != "${JUGOO_REF}" && -z "${dirty}" ]] && echo "  - La rama ${branch} se queda como está."
+[[ -n "${other_wt}" ]] && echo "  - ${other_wt} suelta la rama ${JUGOO_REF} (sus archivos no cambian)."
+echo "  - La barra pasa a ${JUGOO_REF} de GitHub (${target:0:8}) y se reinicia."
+if [[ "${si}" != 1 ]]; then
+  if [[ ! -t 0 ]]; then
+    echo "Ejecútalo con --si para hacerlo sin preguntar." >&2
+    exit 1
+  fi
+  read -r -p "¿Seguir? [s/N] " answer
+  [[ "${answer}" == [sS]* ]] || { echo "No se tocó nada."; exit 1; }
+fi
+
+if [[ -n "${dirty}" ]]; then
+  g switch --quiet -c "${save_branch}"
+  g add -A
+  g commit --quiet -m "Cambios sin guardar de la barra (${stamp})" -m "Guardados por aidycos-jugoo-al-dia antes de poner la barra al día."
+elif [[ -n "${save_branch}" ]]; then
+  g branch "${save_branch}" HEAD
+fi
+
+[[ -n "${other_wt}" ]] && git -C "${other_wt}" switch --quiet --detach
+
+if g show-ref --verify --quiet "refs/heads/${JUGOO_REF}" \
+  && g merge-base --is-ancestor "refs/heads/${JUGOO_REF}" "${target}"; then
+  g switch --quiet "${JUGOO_REF}"
+  g merge --quiet --ff-only "${target}"
+else
+  # main no existe o tenía commits propios (ya guardados en save_branch).
+  g switch --quiet -C "${JUGOO_REF}" "${target}"
+fi
+rm -f -- "${PENDING}"
+
+echo
+echo "Barra al día: ${JUGOO_REF} @ $(g rev-parse --short HEAD)."
+[[ -n "${save_branch}" ]] && echo "Lo que tenías quedó en la rama ${save_branch}."
+[[ -n "${branch}" && "${branch}" != "${JUGOO_REF}" && -z "${dirty}" ]] && echo "Tu rama ${branch} sigue intacta."
+
+if command -v systemctl >/dev/null 2>&1 \
+  && systemctl --user try-restart jugoo-barra.service jugoo-task-watcher.service >/dev/null 2>&1; then
+  echo "Barra reiniciada."
+else
+  echo "Reinicia la barra o la sesión para ver la versión nueva."
+fi
+echo "Si la versión nueva necesita paquetes, «Actualizar AidyCOS» (Super+Shift+U) los instala."
