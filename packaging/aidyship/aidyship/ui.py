@@ -14,6 +14,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from .barra import bar_for, load_prueba, probar_en_barra, quitar_prueba
 from .branding import apply_aidyship_branding, load_logo_pixbuf
+from .artifacts import RECALC_NOTE, MB, StorageReport, delete_artifacts, plan_cleanup, storage_report
 from .compile import BuildProfile, compile_aidyc, detect_build_profile
 from .config import ShipConfig, add_favorite, load_config, remove_favorite, save_config
 from .licenses import Negocio, fetch_negocios, filter_negocios
@@ -387,6 +388,20 @@ class ShipWindow(Gtk.Window):
         self.padres_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         padres_scroll.add(self.padres_box)
 
+        space_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        compile_inner.pack_start(space_row, False, False, 0)
+        self.space_label = Gtk.Label(label="Espacio en GitHub: sin revisar.")
+        self.space_label.set_xalign(0)
+        self.space_label.set_line_wrap(True)
+        self.space_label.get_style_context().add_class("ship-muted")
+        space_row.pack_start(self.space_label, True, True, 0)
+        self.btn_space = Gtk.Button(label="Revisar espacio")
+        self.btn_space.set_tooltip_text(
+            "Mide los artifacts guardados en GitHub y, si no cabe otra compilación, ofrece borrar los más viejos."
+        )
+        self.btn_space.connect("clicked", self._on_check_space)
+        space_row.pack_start(self.btn_space, False, False, 0)
+
         self.btn_compile = Gtk.Button(label="Compilar AidyC")
         self.btn_compile.get_style_context().add_class("ship-deploy")
         self.btn_compile.connect("clicked", self._on_compile)
@@ -438,6 +453,7 @@ class ShipWindow(Gtk.Window):
             self.btn_select_all,
             self.btn_select_none,
             self.btn_compile,
+            self.btn_space,
             self.btn_reload_padres,
             self.btn_test_bar,
             self.btn_undo_bar,
@@ -579,7 +595,28 @@ class ShipWindow(Gtk.Window):
         todos = self.chk_todos.get_active()
         parents = sorted(self._selected_padres)
         self._set_busy(True)
-        self._set_notice("Validando el workflow e iniciando la compilación…")
+        self._set_notice("Revisando el espacio en GitHub…")
+        profile = self.build_profile
+
+        def check() -> None:
+            try:
+                report = storage_report(profile.owner, profile.slug)
+            except Exception as exc:  # noqa: BLE001
+                report = None
+                GLib.idle_add(self._set_notice, f"No se pudo medir el espacio ({exc}); compilo igual.")
+            if report is not None:
+                GLib.idle_add(self._show_space, report)
+            if report is None or report.fits_next:
+                self._start_compile(version, linux, todos, parents)
+            else:
+                GLib.idle_add(self._ask_cleanup, report, (version, linux, todos, parents))
+
+        threading.Thread(target=check, daemon=True).start()
+
+    def _start_compile(self, version: str, linux: bool, todos: bool, parents: list[str], prefix: str = "") -> None:
+        """Run from a worker thread."""
+        GLib.idle_add(self._set_notice, "Validando el workflow e iniciando la compilación…")
+        self._compile_prefix = prefix
 
         def work() -> None:
             try:
@@ -595,7 +632,104 @@ class ShipWindow(Gtk.Window):
             except Exception as exc:  # noqa: BLE001
                 GLib.idle_add(self._finish_compile_error, str(exc))
 
+        work()
+
+    # --- Espacio de artifacts en GitHub ---------------------------------
+
+    def _show_space(self, report: StorageReport) -> bool:
+        self.space_label.set_text(report.summary())
+        ctx = self.space_label.get_style_context()
+        ctx.remove_class("ship-status-ok")
+        ctx.remove_class("ship-status-bad")
+        ctx.add_class("ship-status-ok" if report.fits_next else "ship-status-bad")
+        return False
+
+    def _on_check_space(self, *_args) -> None:
+        if self._busy or self.build_profile is None:
+            return
+        if not self.session.logged_in:
+            self._set_notice("Conecta GitHub para revisar el espacio.", ok=False)
+            return
+        self._set_busy(True)
+        self._set_notice("Revisando el espacio en GitHub…")
+        profile = self.build_profile
+
+        def work() -> None:
+            try:
+                report = storage_report(profile.owner, profile.slug)
+            except Exception as exc:  # noqa: BLE001
+                GLib.idle_add(self._finish_op_simple, False, f"No se pudo medir el espacio: {exc}")
+                return
+            GLib.idle_add(self._after_check_space, report)
+
         threading.Thread(target=work, daemon=True).start()
+
+    def _after_check_space(self, report: StorageReport) -> bool:
+        self._show_space(report)
+        if report.fits_next:
+            self._finish_op_simple(True, report.summary())
+        else:
+            self._ask_cleanup(report, None)
+        return False
+
+    def _finish_op_simple(self, ok: bool, detail: str) -> bool:
+        self._set_busy(False)
+        self._set_notice(detail, ok=ok)
+        return False
+
+    def _ask_cleanup(self, report: StorageReport, pending: tuple | None) -> bool:
+        """Ask before deleting old artifacts. ``pending`` = compile args to run after."""
+        plan = plan_cleanup(report)
+        lines = [report.summary(), ""]
+        if plan.to_delete:
+            lines.append(plan.describe())
+            lines.append("Las versiones publicadas (Releases) no se tocan: solo se borra la copia de respaldo.")
+        else:
+            lines.append("No hay artifacts viejos que se puedan borrar.")
+        if report.errors:
+            lines.append("")
+            lines.append("Avisos: " + "; ".join(report.errors[:3]))
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text="No queda espacio en GitHub para otra compilación",
+        )
+        dialog.format_secondary_text("\n".join(lines))
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        if pending is not None:
+            dialog.add_button("Compilar igual", Gtk.ResponseType.NO)
+        if plan.to_delete:
+            label = "Borrar viejos y compilar" if pending is not None else "Borrar viejos"
+            dialog.add_button(label, Gtk.ResponseType.YES)
+            dialog.set_default_response(Gtk.ResponseType.YES)
+        response = dialog.run()
+        dialog.destroy()
+
+        if response == Gtk.ResponseType.YES:
+            self._set_notice(f"Borrando {len(plan.to_delete)} artifact(s) viejo(s)…")
+
+            def work() -> None:
+                deleted, errors = delete_artifacts(plan.to_delete)
+                freed = sum(a.size for a in deleted) / MB
+                msg = f"Borrados {len(deleted)} artifact(s) ({freed:.0f} MB). {RECALC_NOTE}"
+                if errors:
+                    msg += " Errores: " + "; ".join(errors[:3])
+                after = StorageReport(report.owner, report.quota, report.next_size,
+                                      [a for a in report.artifacts if a not in deleted])
+                GLib.idle_add(self._show_space, after)
+                if pending is not None:
+                    self._start_compile(*pending, prefix=msg + " ")
+                else:
+                    GLib.idle_add(self._finish_op_simple, not errors, msg)
+
+            threading.Thread(target=work, daemon=True).start()
+        elif response == Gtk.ResponseType.NO and pending is not None:
+            threading.Thread(target=self._start_compile, args=pending, daemon=True).start()
+        else:
+            self._finish_op_simple(False, "Compilación cancelada." if pending else report.summary())
+        return False
 
     def _finish_compile(self, result, version: str, linux: bool) -> bool:
         self._set_busy(False)
@@ -603,7 +737,9 @@ class ShipWindow(Gtk.Window):
             self.cfg.last_compile_version = version
             self.cfg.last_linux = linux
             save_config(self.cfg)
-        self._set_notice(result.detail, ok=result.ok)
+        prefix = getattr(self, "_compile_prefix", "")
+        self._compile_prefix = ""
+        self._set_notice(prefix + result.detail, ok=result.ok)
         if result.ok:
             self._notify(result.detail)
         return False

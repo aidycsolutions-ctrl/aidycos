@@ -54,6 +54,8 @@ aidyship login | logout
 aidyship repo .                # estado git de una carpeta
 aidyship add-favorite /ruta/al/repo
 aidyship publish -m "mensaje" [ruta]
+aidyship espacio [ruta]         # espacio de artifacts en GitHub
+aidyship espacio --limpiar     # borrar los más viejos para que quepa otra compilación
 ```
 
 ## Para quien desarrolla AidyShip

@@ -15,6 +15,7 @@ from .github_auth import (
     setup_git_credentials,
     start_login_flow,
 )
+from .artifacts import RECALC_NOTE, delete_artifacts, plan_cleanup, storage_report
 from .compile import compile_aidyc, detect_build_profile
 from .licenses import fetch_negocios, filter_negocios
 from .publish import deploy_only, detect_deploy_profile, publish_repo
@@ -48,6 +49,15 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--padres", default="", help="Padres separados por coma")
     p_build.add_argument("--todos", action="store_true", help="Publicar la versión para todos")
     p_build.add_argument("--linux", action=argparse.BooleanOptionalAction, default=True, help="También Linux")
+    p_build.add_argument(
+        "--limpiar", action="store_true", help="Si no hay espacio en GitHub, borrar artifacts viejos antes"
+    )
+    p_space = sub.add_parser("espacio", help="Espacio de artifacts en GitHub (y liberarlo)")
+    p_space.add_argument("path", nargs="?", default=".", help="Ruta del repo Aidyc")
+    p_space.add_argument("--limpiar", action="store_true", help="Borrar lo justo para que quepa la próxima compilación")
+    p_space.add_argument("--todo", action="store_true", help="Con --limpiar: borrar todo menos los más recientes")
+    p_space.add_argument("--conservar", type=int, default=1, help="Artifacts recientes a conservar (por defecto 1)")
+    p_space.add_argument("--cuota-mb", type=int, default=0, help="Cuota de la cuenta en MB (Free=500, Pro=2048)")
     p_search = sub.add_parser("padres", help="Buscar padres/licencias en AidyC-web (MySQL)")
     p_search.add_argument("query", nargs="?", default="", help="Texto a filtrar")
     p_search.add_argument("--server", default="", help="URL de AidyC-web")
@@ -141,14 +151,54 @@ def main(argv: list[str] | None = None) -> int:
             print(item.label)
         return 0
 
+    if args.cmd == "espacio":
+        root = find_git_root(args.path)
+        profile = detect_build_profile(root) if root else None
+        if profile is None:
+            print("Este repo no es AidyC.", file=sys.stderr)
+            return 1
+        report = storage_report(profile.owner, profile.slug, quota_mb=args.cuota_mb or None)
+        for err in report.errors:
+            print(f"aviso: {err}", file=sys.stderr)
+        print(report.summary())
+        for art in sorted(report.artifacts, key=lambda a: a.created_at, reverse=True):
+            print(f"  {art.created_at[:10]}  {art.size_mb:6.0f} MB  {art.repo}  {art.name}")
+        if not args.limpiar:
+            if not report.fits_next:
+                print("Usa --limpiar para borrar los más viejos.")
+            return 0 if report.fits_next else 1
+        plan = plan_cleanup(report, keep=args.conservar, all_but_keep=args.todo)
+        print(plan.describe())
+        if not plan.to_delete:
+            return 0 if report.fits_next else 1
+        deleted, errors = delete_artifacts(plan.to_delete)
+        for err in errors:
+            print(f"error: {err}", file=sys.stderr)
+        print(f"Borrados {len(deleted)} de {len(plan.to_delete)}. Quedan ~{plan.used_after / 1048576:.0f} MB.")
+        print(RECALC_NOTE)
+        return 0 if not errors else 1
+
     if args.cmd == "compile":
         root = find_git_root(args.path)
         if root is None:
             print("No es un repositorio git.", file=sys.stderr)
             return 1
-        if detect_build_profile(root) is None:
+        profile = detect_build_profile(root)
+        if profile is None:
             print("Este repo no es AidyC.", file=sys.stderr)
             return 1
+        report = storage_report(profile.owner, profile.slug)
+        print(report.summary())
+        if not report.fits_next:
+            if args.limpiar:
+                plan = plan_cleanup(report)
+                print(plan.describe())
+                deleted, errors = delete_artifacts(plan.to_delete)
+                for err in errors:
+                    print(f"error: {err}", file=sys.stderr)
+                print(f"Borrados {len(deleted)}. {RECALC_NOTE}")
+            else:
+                print("Aviso: sin espacio para el artifact. Usa --limpiar para borrar los viejos.", file=sys.stderr)
         padres = [part.strip() for part in args.padres.split(",") if part.strip()]
         result = compile_aidyc(
             root,
