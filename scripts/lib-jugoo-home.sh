@@ -51,7 +51,16 @@ jugoo_set_aside() {
     target="${dest}.aidycos-preserved-$(date +%Y%m%d%H%M%S)-$$"
   fi
   mv -- "${dest}" "${target}"
+  jugoo_repair_moved_worktree "${target}"
   echo "La copia anterior de ${dest} se conserva en ${target}"
+}
+
+# Un worktree enlazado movido con mv sigue registrado en su ruta vieja: git no
+# deja crear otro allí y la copia apartada queda "prunable". repair lo apunta a
+# la carpeta nueva.
+jugoo_repair_moved_worktree() {
+  [[ -f "$1/.git" ]] || return 0
+  git -C "$1" worktree repair >/dev/null 2>&1 || true
 }
 
 # Lleva a DEST el checkout que usa la barra. El que está entre los datos de
@@ -69,6 +78,11 @@ jugoo_adopt_checkout() {
     ln -s -- "${dest}" "${real}"
   elif [[ -f "${real}/.git" ]]; then
     # Worktree enlazado: copiar .git haría que dos carpetas compartan índice.
+    # Las copias apartadas por versiones anteriores siguen registradas en DEST.
+    local kept
+    for kept in "${dest}".aidycos-preserved*; do
+      jugoo_repair_moved_worktree "${kept}"
+    done
     git -C "${real}" worktree add --detach "${dest}" HEAD
   else
     cp -a -- "${real}" "${dest}"

@@ -174,6 +174,41 @@ class JugooHomeTests(unittest.TestCase):
         self.update()
         self.assertFalse(old.is_symlink())
 
+    def make_sibling_worktrees(self) -> tuple[Path, Path]:
+        """~/.config/jugoo y otra carpeta de pruebas, worktrees del mismo repositorio."""
+        work = self.root / "trabajo"
+        subprocess.run(["git", "clone", "-q", str(self.upstream), str(work)], check=True)
+        git(work, "worktree", "add", "-q", "-b", "barra", str(self.dest), "main")
+        sibling = self.home / "Documentos" / "jugoo-prueba"
+        sibling.parent.mkdir()
+        git(work, "worktree", "add", "-q", "-b", "prueba", str(sibling), "main")
+        (sibling / "prueba.py").write_text("p = 1\n", encoding="utf-8")
+        git(sibling, "add", ".")
+        git(sibling, "commit", "-q", "-m", "prueba")
+        self.source_file.write_text(f"{sibling}\n", encoding="utf-8")
+        return work, sibling
+
+    def test_bar_in_a_sibling_worktree_takes_over_config(self) -> None:
+        work, sibling = self.make_sibling_worktrees()
+        self.update(AIDYCOS_JUGOO_SOURCE=str(sibling))
+        self.assertTrue((self.dest / "prueba.py").is_file())
+        kept = self.config / "jugoo.aidycos-preserved"
+        listed = git(work, "worktree", "list", "--porcelain")
+        # La copia apartada sigue siendo un worktree válido, en su nueva ruta.
+        self.assertIn(f"worktree {kept}\n", listed + "\n")
+        self.assertEqual(git(kept, "rev-parse", "--abbrev-ref", "HEAD"), "barra")
+        self.assertNotIn("prunable", listed)
+
+    def test_update_recovers_from_an_earlier_failed_set_aside(self) -> None:
+        work, sibling = self.make_sibling_worktrees()
+        # Así lo dejaba la versión anterior: apartado a mano y aún registrado.
+        kept = self.config / "jugoo.aidycos-preserved"
+        self.dest.rename(kept)
+        self.update(AIDYCOS_JUGOO_SOURCE=str(sibling))
+        self.assertTrue((self.dest / "prueba.py").is_file())
+        self.assertEqual(git(kept, "rev-parse", "--abbrev-ref", "HEAD"), "barra")
+        self.assertNotIn("prunable", git(work, "worktree", "list", "--porcelain"))
+
     def test_development_checkout_elsewhere_is_copied_and_left_alone(self) -> None:
         dev = self.home / "Documentos" / "jugoo"
         dev.parent.mkdir()
