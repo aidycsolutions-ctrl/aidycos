@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
+import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,10 +18,14 @@ from aidycexplorer.fs import (  # noqa: E402
     copy_entry,
     drop_sources,
     format_clock,
+    describe_folder_size,
     file_uris,
+    folder_size,
+    friendly_mtime,
     gnome_copied_files_payload,
     human_size,
     is_image_path,
+    kind_label,
     list_directory,
     list_trash,
     make_directory,
@@ -33,6 +40,7 @@ from aidycexplorer.fs import (  # noqa: E402
     user_places,
     validate_name,
 )
+from aidycexplorer.sizes import FolderSizer  # noqa: E402
 from aidycexplorer.mime import clear_directory_handler, set_directory_handler  # noqa: E402
 
 
@@ -63,6 +71,99 @@ class ExplorerFsTests(unittest.TestCase):
             hidden = [entry.name for entry in list_directory(root, show_hidden=True)]
             self.assertIn(".secret", hidden)
             self.assertEqual(human_size(1536), "1.5 KB")
+
+    def test_friendly_dates_for_the_list(self) -> None:
+        now = datetime(2026, 12, 25, 18, 30)
+        self.assertEqual(friendly_mtime(datetime(2026, 12, 25, 9, 5).timestamp(), now), "Hoy 09:05")
+        self.assertEqual(friendly_mtime(datetime(2026, 12, 24, 23, 59).timestamp(), now), "Ayer 23:59")
+        self.assertEqual(friendly_mtime(datetime(2026, 3, 3, 8, 0).timestamp(), now), "3 mar 08:00")
+        self.assertEqual(friendly_mtime(datetime(2024, 11, 7, 8, 0).timestamp(), now), "7 nov 2024")
+        self.assertEqual(friendly_mtime(0, now), "")
+
+    def test_kind_labels_are_readable(self) -> None:
+        self.assertEqual(kind_label(Path("Fotos"), True), "Carpeta")
+        self.assertEqual(kind_label(Path("playa.JPG")), "Imagen JPG")
+        self.assertEqual(kind_label(Path("tema.mp3")), "Audio MP3")
+        self.assertEqual(kind_label(Path("clase.mkv")), "Vídeo MKV")
+        self.assertEqual(kind_label(Path("factura.pdf")), "Documento PDF")
+        self.assertEqual(kind_label(Path("ventas.xlsx")), "Hoja de cálculo")
+        self.assertEqual(kind_label(Path("respaldo.tar.gz")), "Archivo comprimido")
+        self.assertEqual(kind_label(Path("Makefile")), "Archivo")
+        self.assertEqual(kind_label(Path("datos.qzx")), "Archivo QZX")
+
+    def test_folder_size_counts_everything_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "Proyecto"
+            (root / "src" / "deep").mkdir(parents=True)
+            (root / "a.bin").write_bytes(b"x" * 1000)
+            (root / ".oculto").write_bytes(b"x" * 24)
+            (root / "src" / "deep" / "b.bin").write_bytes(b"x" * 3000)
+            os.link(root / "a.bin", root / "src" / "enlace-duro.bin")
+            (root / "atajo").symlink_to(Path(temp))  # no se sigue
+            result = folder_size(root)
+            self.assertEqual(result.size, 4024 + len(os.readlink(root / "atajo").encode()))
+            self.assertEqual(result.files, 4)  # a, .oculto, b y el symlink
+            self.assertEqual(result.folders, 2)
+            self.assertTrue(result.complete)
+            self.assertIn("4 archivos", describe_folder_size(result))
+
+    def test_folder_size_stops_when_cancelled(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for index in range(600):
+                (root / f"f{index}").write_bytes(b"x")
+            result = folder_size(root, cancelled=lambda: True)
+            self.assertFalse(result.complete)
+            self.assertLess(result.files, 600)
+            self.assertFalse(folder_size(root / "no-existe").complete)
+
+    def test_folder_sizer_reports_in_background_and_resets(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, size in (("uno", 10), ("dos", 20)):
+                (root / name).mkdir()
+                (root / name / "f").write_bytes(b"x" * size)
+            done = threading.Event()
+            got: dict[str, int] = {}
+
+            def notify(path: str, result) -> None:
+                got[Path(path).name] = result.size
+                if len(got) == 2:
+                    done.set()
+
+            sizer = FolderSizer(notify)
+            sizer.queue_all([root / "uno", root / "dos"])
+            self.assertTrue(done.wait(5))
+            self.assertEqual(got, {"uno": 10, "dos": 20})
+            self.assertEqual(sizer.get(root / "dos").size, 20)
+            self.assertEqual(sizer.queue_all([root / "uno"]), [])  # ya medida
+            sizer.forget()
+            self.assertIsNone(sizer.get(root / "uno"))
+
+            # Una medición abandonada (cambio de carpeta) no se publica.
+            gate = threading.Event()
+            started = threading.Event()
+
+            def slow(path, cancelled):
+                started.set()
+                gate.wait(5)
+                return folder_size(path, cancelled=cancelled)
+
+            reported: list[str] = []
+            slow_sizer = FolderSizer(lambda path, _r: reported.append(path), compute=slow)
+            slow_sizer.focus(root / "uno")
+            self.assertTrue(started.wait(5))
+            slow_sizer.reset()
+            gate.set()
+            slow_sizer.queue_all([root / "dos"])
+            deadline = threading.Event()
+            for _ in range(50):
+                if reported:
+                    break
+                deadline.wait(0.1)
+            self.assertEqual(reported, [str(root / "dos")])
+            slow_sizer.close()
+            sizer.close()
 
     def test_drag_uris_become_local_paths(self) -> None:
         uris = [

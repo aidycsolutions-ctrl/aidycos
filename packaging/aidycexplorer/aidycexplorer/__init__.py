@@ -1,3 +1,3 @@
-"""Explorador de archivos de AidyCOS."""
+"""AidyCExplorer: explorador de archivos ligero para GTK 3."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

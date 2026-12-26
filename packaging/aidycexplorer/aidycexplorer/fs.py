@@ -96,6 +96,156 @@ def format_mtime(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
 
 
+@dataclass(frozen=True)
+class FolderSize:
+    size: int
+    files: int
+    folders: int
+    complete: bool  # False if cancelled or some subfolder could not be read
+
+
+def folder_size(path: Path, cancelled=None) -> FolderSize:
+    """Total bytes under path, without following links or crossing mounts.
+
+    cancelled is an optional callable checked every few hundred entries so a
+    background thread can stop as soon as the user moves on. Hard links count
+    once, like du.
+    """
+    root = Path(path)
+    try:
+        root_dev = root.stat().st_dev
+    except OSError:
+        return FolderSize(0, 0, 0, False)
+    total = files = folders = 0
+    complete = True
+    seen: set[tuple[int, int]] = set()
+    pending = [str(root)]
+    checked = 0
+    while pending:
+        current = pending.pop()
+        try:
+            iterator = os.scandir(current)
+        except OSError:
+            complete = False
+            continue
+        with iterator:
+            for entry in iterator:
+                checked += 1
+                if cancelled is not None and checked % 256 == 0 and cancelled():
+                    return FolderSize(total, files, folders, False)
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        info = entry.stat(follow_symlinks=False)
+                        if info.st_dev != root_dev:
+                            continue  # otro disco montado dentro
+                        folders += 1
+                        pending.append(entry.path)
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    complete = False
+                    continue
+                if info.st_nlink > 1:
+                    key = (info.st_dev, info.st_ino)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                files += 1
+                total += info.st_size
+    return FolderSize(total, files, folders, complete)
+
+
+def describe_folder_size(result: FolderSize) -> str:
+    """«1.2 GB · 3 450 archivos» for the details panel."""
+    files = f"{result.files:,}".replace(",", " ")
+    noun = "archivo" if result.files == 1 else "archivos"
+    text = f"{human_size(result.size)} · {files} {noun}"
+    if not result.complete:
+        text += " (sin acceso a todo)"
+    return text
+
+
+_MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def friendly_mtime(timestamp: float, now: datetime | None = None) -> str:
+    """Short date for the file list: «Hoy 18:11», «Ayer 09:02», «3 mar 2024»."""
+    if timestamp <= 0:
+        return ""
+    when = datetime.fromtimestamp(timestamp)
+    now = now or datetime.now()
+    clock = when.strftime("%H:%M")
+    days = (now.date() - when.date()).days
+    if days == 0:
+        return f"Hoy {clock}"
+    if days == 1:
+        return f"Ayer {clock}"
+    month = _MONTHS[when.month - 1]
+    if when.year == now.year:
+        return f"{when.day} {month} {clock}"
+    return f"{when.day} {month} {when.year}"
+
+
+_KIND_BY_SUFFIX = {
+    ".pdf": "Documento PDF",
+    ".doc": "Documento",
+    ".docx": "Documento",
+    ".odt": "Documento",
+    ".rtf": "Documento",
+    ".xls": "Hoja de cálculo",
+    ".xlsx": "Hoja de cálculo",
+    ".ods": "Hoja de cálculo",
+    ".csv": "Hoja de cálculo",
+    ".ppt": "Presentación",
+    ".pptx": "Presentación",
+    ".odp": "Presentación",
+    ".zip": "Archivo comprimido",
+    ".tar": "Archivo comprimido",
+    ".gz": "Archivo comprimido",
+    ".tgz": "Archivo comprimido",
+    ".xz": "Archivo comprimido",
+    ".bz2": "Archivo comprimido",
+    ".7z": "Archivo comprimido",
+    ".rar": "Archivo comprimido",
+    ".deb": "Paquete",
+    ".appimage": "Aplicación",
+    ".desktop": "Lanzador",
+    ".sh": "Script",
+    ".py": "Script",
+    ".md": "Texto",
+    ".txt": "Texto",
+    ".json": "Datos",
+    ".xml": "Datos",
+    ".html": "Página web",
+    ".htm": "Página web",
+    ".iso": "Imagen de disco",
+}
+
+
+def kind_label(path: Path, is_dir: bool = False) -> str:
+    """Human file type for the list and preview, guessed from the name only."""
+    if is_dir:
+        return "Carpeta"
+    path = Path(path)
+    suffix = path.suffix.casefold()
+    ext = suffix.lstrip(".").upper()
+    if suffix in IMAGE_SUFFIXES:
+        return f"Imagen {ext}"
+    kind = media_kind(path)
+    if kind == "audio":
+        return f"Audio {ext}"
+    if kind == "video":
+        return f"Vídeo {ext}"
+    if suffix in _KIND_BY_SUFFIX:
+        return _KIND_BY_SUFFIX[suffix]
+    guessed, _encoding = mimetypes.guess_type(path.name, strict=False)
+    if guessed and guessed.startswith("text/"):
+        return "Texto"
+    if ext and len(ext) <= 5:
+        return f"Archivo {ext}"
+    return "Archivo"
+
+
 AUDIO_SUFFIXES = frozenset(
     {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".wma", ".aiff", ".aif", ".mka"}
 )
