@@ -1170,6 +1170,19 @@ if getent group bluetooth >/dev/null 2>&1; then
   fi
 fi
 
+# The bar's pet types along by reading /dev/input, which only the input group may
+# do. That also lets this user's programs see every key, so it is only for them.
+if getent group input >/dev/null 2>&1; then
+  if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx input; then
+    if sudo usermod -aG input "${USER}"; then
+      echo "Usuario ${USER} añadido al grupo input: la mascota sigue el teclado (hace falta cerrar sesión)."
+      aidycos_pide sesion "permiso para que la mascota siga el teclado"
+    else
+      echo "Aviso: no se pudo añadir ${USER} al grupo input; la mascota no seguirá el teclado." >&2
+    fi
+  fi
+fi
+
 # Jugoo volume reads prefer pactl (pipewire-pulse). Without it, the bar can still
 # change volume via wpctl but used to show a permanent mute "x". Keep the Pulse
 # compatibility socket enabled for the graphical user session.

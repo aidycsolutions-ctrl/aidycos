@@ -41,6 +41,15 @@ for p in $(pgrep -x jugoo; pgrep -f 'jugoo_aidycos_boot|python3 -m shell'); do
   echo "pid $p cwd=$(readlink /proc/$p/cwd) cmd=$(tr '\0' ' ' </proc/$p/cmdline)"
 done | sort -u
 
+t "Mascota y teclado (necesita el grupo input, también en la barra que corre)"
+id -nG "$(id -un)" | tr ' ' '\n' | grep -qx input && echo "usuario en el grupo input: si" || echo "usuario en el grupo input: NO"
+gid="$(getent group input | cut -d: -f3)"
+for p in $(pgrep -f 'jugoo_aidycos_boot.py$|-m shell$'); do
+  grep '^Groups:' "/proc/$p/status" | tr '\t ' '\n\n' | grep -qx "${gid:-x}" \
+    && echo "barra $p con permiso: si" || echo "barra $p con permiso: NO (cerrar sesión o reiniciar)"
+done
+ls -l /dev/input/by-id /dev/input/by-path 2>/dev/null | grep -- '-event-kbd' || echo "sin teclados en /dev/input/by-*"
+
 t "Versión instalada vs. GitHub"
 echo "github-commit: $(cat "$DATA/github-commit" 2>&1)"
 cat "$DATA/version.json" "$DATA/update-state.json" 2>&1
