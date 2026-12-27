@@ -89,6 +89,13 @@ COMPAT_PATCHES = {
         ('hl.exec_cmd("hyprpm reload -n")',
          'hl.exec_cmd("[ ! -d /var/cache/hyprpm/$USER ] || hyprpm reload -n")'),
     ),
+    # Hyprland 0.55 has no "workspace.special_active", and hl.on shows the config
+    # error even inside a pcall: there it is not called at all. Only the delays of
+    # the scratch and minimized animations are lost.
+    "config/jugoo_windowrules.lua": (
+        ('pcall(hl.on, "workspace.special_active",',
+         'pcall(hl.version():find("^0%.55") and function() end or hl.on, "workspace.special_active",'),
+    ),
 }
 
 

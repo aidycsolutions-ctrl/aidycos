@@ -223,6 +223,31 @@ class CompatTests(unittest.TestCase):
         self.assertNotIn('["csd-minimize"] = {', text)
 
 
+class SpecialEventTests(unittest.TestCase):
+    """Hyprland 0.55 shows a config error for an event it does not know, even in a pcall."""
+
+    LINE = 'pcall(hl.on, "workspace.special_active", function(workspace) end)\n'
+
+    def patched(self) -> str:
+        text = self.LINE
+        # Twice: a second pass must not patch what is already patched.
+        for _ in range(2):
+            for old, new in apply_hypr_config.COMPAT_PATCHES["config/jugoo_windowrules.lua"]:
+                text = text.replace(old, new)
+        return text
+
+    @unittest.skipUnless(shutil.which("lua5.4") or shutil.which("lua"), "lua no instalado")
+    def test_event_is_only_asked_for_where_it_exists(self) -> None:
+        lua = shutil.which("lua5.4") or shutil.which("lua")
+        for version, calls in (("0.55.2", "0"), ("0.55.4", "0"), ("0.56.0", "1"), ("0.57.2", "1")):
+            script = (
+                f'local n = 0; hl = {{ version = function() return "{version}" end, on = function() n = n + 1 end }}\n'
+                + self.patched() + "io.write(n)"
+            )
+            done = subprocess.run([lua, "-e", script], capture_output=True, text=True, check=True)
+            self.assertEqual(done.stdout, calls, version)
+
+
 class OptionalModuleTests(unittest.TestCase):
     def test_game_module_keeps_the_game_features_on(self) -> None:
         # jugoo_gaming.lua turns them off only with «enabled = false».
