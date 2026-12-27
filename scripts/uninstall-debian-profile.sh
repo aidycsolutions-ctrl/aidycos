@@ -632,6 +632,8 @@ remove_user_bits() {
   for name in \
     jugoo \
     captura.sh \
+    captura.py \
+    camera_bubble.py \
     aidycos \
     aidycos-update \
     aidycos-uninstall \

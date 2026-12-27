@@ -5,34 +5,53 @@ import sys
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
-from gi.repository import Gdk, GLib, Gst, GstVideo, Gtk
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gst, GstVideo, Gtk, GtkLayerShell
 
 
 class CameraBubble:
-    SIZE = 320
-
-    def __init__(self, device: str) -> None:
+    def __init__(self, device: str, monitor: tuple[int, int], position: tuple[int, int], size: int) -> None:
         Gst.init(None)
         self.frame: bytes | None = None
         self.frame_width = self.frame_height = self.frame_stride = 0
         self.window = Gtk.Window(title="Cámara flotante")
-        self.window.set_default_size(self.SIZE, self.SIZE)
-        self.window.set_resizable(False)
-        self.window.set_decorated(False)
-        self.window.set_keep_above(True)
+        self.window.set_default_size(size, size)
+        # Capa flotante: una ventana normal acabaría en mosaico o detrás de otras.
+        GtkLayerShell.init_for_window(self.window)
+        GtkLayerShell.set_namespace(self.window, "aidycos-captura-camara")
+        GtkLayerShell.set_layer(self.window, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_exclusive_zone(self.window, -1)
+        for edge in (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.TOP):
+            GtkLayerShell.set_anchor(self.window, edge, True)
+        display = Gdk.Display.get_default()
+        for index in range(display.get_n_monitors()):
+            geometry = display.get_monitor(index).get_geometry()
+            if (geometry.x, geometry.y) == monitor:
+                GtkLayerShell.set_monitor(self.window, display.get_monitor(index))
+        self.position = list(position)
+        self.grab: tuple[float, float] | None = None
+        self.place()
         self.window.set_app_paintable(True)
         self.window.set_visual(self.window.get_screen().get_rgba_visual())
-        self.window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        self.window.connect("draw", self.draw)
+        self.window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+                               | Gdk.EventMask.BUTTON1_MOTION_MASK)
+        # Vacía, una ventana de layer-shell nunca se pinta: se dibuja en un lienzo.
+        canvas = Gtk.DrawingArea()
+        canvas.set_size_request(size, size)
+        canvas.connect("draw", self.draw)
+        self.window.add(canvas)
         self.window.connect("button-press-event", self.button_press)
+        self.window.connect("motion-notify-event", self.drag)
+        self.window.connect("button-release-event", self.drop)
         self.window.connect("destroy", Gtk.main_quit)
         self.window.set_tooltip_text("Arrastra para mover · clic derecho para cerrar")
 
         pipeline = (
-            f'v4l2src device="{device}" ! videoconvert ! video/x-raw,format=BGRx ! '
+            f'v4l2src device="{device}" ! decodebin ! videoconvert ! videoscale ! videoflip method=horizontal-flip ! video/x-raw,format=BGRx,height=480,pixel-aspect-ratio=1/1 ! '
             'appsink name=frames emit-signals=true sync=false max-buffers=1 drop=true'
         )
         self.pipeline = Gst.parse_launch(pipeline)
@@ -86,21 +105,38 @@ class CameraBubble:
             self.window.destroy()
             return True
         if event.button == 1:
-            self.window.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+            self.grab = (event.x, event.y)
             return True
         return False
 
+    def drag(self, _widget: Gtk.Widget, event: Gdk.EventMotion) -> bool:
+        if self.grab:
+            self.position[0] = max(0, round(self.position[0] + event.x - self.grab[0]))
+            self.position[1] = max(0, round(self.position[1] + event.y - self.grab[1]))
+            self.place()
+        return True
+
+    def drop(self, *_args: object) -> bool:
+        self.grab = None
+        return True
+
+    def place(self) -> None:
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.LEFT, self.position[0])
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.TOP, self.position[1])
+
     def close(self, *_args: object) -> None:
         self.pipeline.set_state(Gst.State.NULL)
-        Gtk.main_quit()
+        # Directo desde una señal del sistema, main_quit deja el proceso colgado.
+        GLib.idle_add(Gtk.main_quit)
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("Uso: camera_bubble.py /dev/video0", file=sys.stderr)
+    if len(sys.argv) != 5:
+        print("Uso: camera_bubble.py /dev/video0 MONITOR_X,MONITOR_Y X,Y TAMAÑO", file=sys.stderr)
         return 2
-    bubble = CameraBubble(sys.argv[1])
-    signal.signal(signal.SIGTERM, bubble.close)
+    monitor, position = (tuple(int(n) for n in arg.split(",")) for arg in sys.argv[2:4])
+    bubble = CameraBubble(sys.argv[1], monitor, position, int(sys.argv[4]))
+    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, bubble.close)
     Gtk.main()
     bubble.pipeline.set_state(Gst.State.NULL)
     return 0

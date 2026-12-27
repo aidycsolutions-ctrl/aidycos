@@ -354,7 +354,12 @@ function M.final()
     bind_free("SUPER + Space", jugoo("launcher"))
     bind_free("SUPER + R", jugoo("app-wheel"))
     bind_free("SUPER + SHIFT + J", jugoo("restart"))
+    -- Captura y grabación; con una grabación en marcha, cualquiera la detiene.
     bind_free("Print", exec(HOME .. "/.local/bin/captura.sh"))
+    bind_free("SHIFT + Print", exec(HOME .. "/.local/bin/captura.sh pantalla"))
+    bind_free("SUPER + Print", exec(HOME .. "/.local/bin/captura.sh video"))
+    -- Sin animación: el menú o la cuenta atrás no deben salir en el video.
+    pcall(hl.layer_rule, { name = "aidycos-captura-sin-anim", match = { namespace = "^aidycos-captura" }, no_anim = true })
     bind_free("ALT + F4", jugoo("session"))
     bind_free("SUPER + ALT + F4", exec(HYPR .. "/scripts/confirmar-apagar"))
     bind_free("F6", exec("/usr/local/bin/aidycos-cajon"))

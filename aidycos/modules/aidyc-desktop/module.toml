@@ -27,6 +27,8 @@ apt = [
   "grim",
   # Wayland desktop video capture plus a lightweight webcam bubble preview.
   "wf-recorder",
+  # pactl: elegir y mezclar micrófono y sonido del equipo al grabar.
+  "pulseaudio-utils",
   "gstreamer1.0-plugins-good",
   "gir1.2-gstreamer-1.0",
   "python3-gst-1.0",

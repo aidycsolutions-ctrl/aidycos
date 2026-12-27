@@ -348,7 +348,7 @@ def install_layer(polkit_agent: str) -> None:
     for name, mode in (("ventanas", 0o755), ("ventanas.py", 0o644), ("decoraciones.py", 0o644),
                        ("hypr_lua.py", 0o644), ("confirmar-apagar", 0o755)):
         install(scripts / name, HYPR_DIR / "scripts" / name, mode)
-    for name in ("captura.sh", "camera_bubble.py"):
+    for name in ("captura.sh", "captura.py", "camera_bubble.py"):
         install(scripts / name, LOCAL_BIN / name, 0o755)
     install(PACKAGING / "aidycos-medios", LOCAL_BIN / "aidycos-medios", 0o755)
 
