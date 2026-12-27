@@ -540,11 +540,19 @@ install_jugoo() {
     sudo chown -R "$(id -u):$(id -g)" "${jugoo_dir}/"
   fi
 
-  # The bar runs a user checkout somewhere else: bring it to ~/.config/jugoo.
+  # The bar runs a user checkout somewhere else: bring the bar to ~/.config/jugoo.
+  # A development folder stays where it is and the bar follows GitHub instead.
+  local jugoo_user_data="${JUGOO_LEGACY_DIR}"
   if [[ -z "${source_dir}" ]] && jugoo_is_user_checkout "${configured_source}" \
     && ! jugoo_same_path "${configured_source}" "${jugoo_dir}" \
     && ! jugoo_same_path "${configured_source}" "${JUGOO_LEGACY_DIR}"; then
-    jugoo_adopt_checkout "${configured_source}" "${jugoo_dir}" "${data_home}"
+    jugoo_adopt_checkout "${configured_source}" "${jugoo_dir}" "${data_home}" "${jugoo_ref}"
+    # Notes and profile photos the bar wrote in that folder come along.
+    if jugoo_is_tree "${jugoo_dir}"; then
+      python3 "${ROOT}/scripts/deploy-jugoo.py" --solo-datos "${configured_source}" "${jugoo_dir}"
+    else
+      jugoo_user_data="${configured_source}"
+    fi
     configured_source="${jugoo_dir}"
     mkdir -p "$(dirname "${jugoo_source_file}")"
     printf '%s\n' "${jugoo_dir}" >"${jugoo_source_file}"
@@ -585,6 +593,9 @@ install_jugoo() {
           pending_reason="conflictos"
           echo "Aviso: no se pudo fusionar Jugoo de GitHub (${upstream_sha:0:8}); el checkout quedó como estaba." >&2
           echo "Para ponerla al día guardando lo tuyo en una rama: aidycos-jugoo-al-dia" >&2
+        else
+          # Merged: the open bar still runs the old modules until it restarts.
+          JUGOO_CHANGED=1
         fi
         if [[ -n "${pending_reason}" ]]; then
           mkdir -p "$(dirname "${jugoo_pending_file}")"
@@ -651,7 +662,7 @@ install_jugoo() {
 
   # El fork aidycsolutions-ctrl/jugoo ya trae integrado lo de AidyCOS (antes lo
   # aplicaba packaging/jugoo-overlay/install.py en cada actualización).
-  python3 "${ROOT}/scripts/deploy-jugoo.py" --legacy "${JUGOO_LEGACY_DIR}" \
+  python3 "${ROOT}/scripts/deploy-jugoo.py" --legacy "${jugoo_user_data}" \
     "${jugoo_source}" "${jugoo_dir}"
   JUGOO_CHANGED=1
   trap - RETURN

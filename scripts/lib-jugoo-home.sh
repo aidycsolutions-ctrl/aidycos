@@ -57,36 +57,70 @@ jugoo_set_aside() {
 
 # Un worktree enlazado movido con mv sigue registrado en su ruta vieja: git no
 # deja crear otro allí y la copia apartada queda "prunable". repair lo apunta a
-# la carpeta nueva.
+# la carpeta nueva. Si lo movido es el repositorio principal, repara sus worktrees.
 jugoo_repair_moved_worktree() {
-  [[ -f "$1/.git" ]] || return 0
+  [[ -e "$1/.git" ]] || return 0
   git -C "$1" worktree repair >/dev/null 2>&1 || true
 }
 
-# Lleva a DEST el checkout que usa la barra. El que está entre los datos de
-# AidyCOS se mueve; uno de otra carpeta (desarrollo) se copia y no se toca.
-jugoo_adopt_checkout() {
-  local src="$1" dest="$2" data_home="$3" old="$1" real state
-  real="$(readlink -f -- "${src}")"
-  jugoo_set_aside "${dest}"
-  mkdir -p "$(dirname "${dest}")"
-  if [[ "${real}" == "$(readlink -m -- "${data_home}/aidycos")"/* ]]; then
-    mv -- "${real}" "${dest}"
-    git -C "${dest}" worktree repair >/dev/null 2>&1 || true
-    # La barra abierta sigue importando de la ruta vieja hasta que se reinicie;
-    # jugoo_remove_old_link quita el enlace en la siguiente actualización.
-    ln -s -- "${dest}" "${real}"
-  elif [[ -f "${real}/.git" ]]; then
-    # Worktree enlazado: copiar .git haría que dos carpetas compartan índice.
-    # Las copias apartadas por versiones anteriores siguen registradas en DEST.
-    local kept
-    for kept in "${dest}".aidycos-preserved*; do
-      jugoo_repair_moved_worktree "${kept}"
-    done
-    git -C "${real}" worktree add --detach "${dest}" HEAD
-  else
-    cp -a -- "${real}" "${dest}"
+# ¿DEST ya sirve de barra y se actualiza sola? La copia de AidyCOS, o un checkout
+# del usuario limpio y en la rama REF.
+jugoo_follows_ref() {
+  local dest="$1" ref="$2"
+  jugoo_is_tree "${dest}" || return 1
+  [[ ! -e "${dest}/${JUGOO_MARKER}" ]] || return 0
+  jugoo_is_user_checkout "${dest}" || return 1
+  [[ "$(git -C "${dest}" symbolic-ref --quiet --short HEAD || true)" == "${ref}" ]] \
+    && [[ -z "$(git -C "${dest}" status --porcelain)" ]]
+}
+
+# La barra usaba una carpeta de desarrollo (REAL): esa carpeta no se toca y la
+# barra de DEST pasa a la rama REF de GitHub. Copiar el commit de desarrollo la
+# dejaba atascada: chocaba con GitHub en cuanto ese trabajo se integraba allí.
+# Un clon suelto no crea DEST: install_jugoo despliega después la copia gestionada.
+jugoo_leave_dev_checkout() {
+  local real="$1" dest="$2" ref="$3" kept start
+  local upstream="refs/remotes/aidycos-update/${ref}"
+  if ! jugoo_follows_ref "${dest}" "${ref}"; then
+    jugoo_set_aside "${dest}"
+    if [[ -f "${real}/.git" ]]; then
+      # Worktree del mismo repositorio, para que AidyShip pueda probar ramas en
+      # la barra. Las copias apartadas por versiones anteriores siguen
+      # registradas en DEST.
+      for kept in "${dest}".aidycos-preserved*; do
+        jugoo_repair_moved_worktree "${kept}"
+      done
+      git -C "${real}" fetch --quiet https://github.com/aidycsolutions-ctrl/jugoo.git \
+        "+refs/heads/${ref}:${upstream}" || true
+      start="${upstream}"
+      if ! git -C "${real}" rev-parse --verify --quiet "${upstream}^{commit}" >/dev/null; then
+        echo "Aviso: no se pudo descargar Jugoo de GitHub; la barra sigue en el commit de ${real}." >&2
+        git -C "${real}" worktree add --detach "${dest}" HEAD
+        return
+      fi
+      git -C "${real}" worktree add --detach "${dest}" "${start}"
+    fi
   fi
+  echo "La barra usaba ${real}, una carpeta de desarrollo: ahora usa ${dest} con ${ref} de GitHub."
+  echo "Esa carpeta queda como estaba. Para ver su rama en la barra: AidyShip, «Probar en la barra»."
+}
+
+# Lleva la barra a DEST. El checkout que está entre los datos de AidyCOS se
+# mueve; uno de otra carpeta (desarrollo) se deja donde está.
+jugoo_adopt_checkout() {
+  local src="$1" dest="$2" data_home="$3" ref="${4:-main}" old="$1" real state
+  real="$(readlink -f -- "${src}")"
+  mkdir -p "$(dirname "${dest}")"
+  if [[ "${real}" != "$(readlink -m -- "${data_home}/aidycos")"/* ]]; then
+    jugoo_leave_dev_checkout "${real}" "${dest}" "${ref}"
+    return
+  fi
+  jugoo_set_aside "${dest}"
+  mv -- "${real}" "${dest}"
+  git -C "${dest}" worktree repair >/dev/null 2>&1 || true
+  # La barra abierta sigue importando de la ruta vieja hasta que se reinicie;
+  # jugoo_remove_old_link quita el enlace en la siguiente actualización.
+  ln -s -- "${dest}" "${real}"
   state="${data_home}/aidyship/prueba-barra.json"
   if [[ -f "${state}" ]]; then
     python3 - "${state}" "${old}" "${real}" "${dest}" <<'PY' || true

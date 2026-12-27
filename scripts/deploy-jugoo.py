@@ -153,7 +153,13 @@ def main() -> None:
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--legacy", type=Path, default=None, help="copia vieja de la que se traen los datos del usuario")
+    parser.add_argument("--solo-datos", action="store_true",
+                        help="solo copia los datos del usuario que falten en el destino")
     args = parser.parse_args()
+    if args.solo_datos:
+        if args.source.resolve() != args.destination.resolve():
+            carry_user_data(args.source, args.destination)
+        return
     deploy(args.source, args.destination, args.legacy)
 
 

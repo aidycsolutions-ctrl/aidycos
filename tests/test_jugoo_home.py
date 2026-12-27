@@ -188,10 +188,45 @@ class JugooHomeTests(unittest.TestCase):
         self.source_file.write_text(f"{sibling}\n", encoding="utf-8")
         return work, sibling
 
+    def assert_bar_follows_github(self, work: Path, sibling: Path) -> None:
+        self.assertEqual(git(self.dest, "rev-parse", "HEAD"), git(self.upstream, "rev-parse", "main"))
+        self.assertIn(f"worktree {self.dest}\n", git(work, "worktree", "list", "--porcelain"))
+        self.assertFalse((self.data / "aidycos" / "jugoo-pendiente").exists())
+        # La carpeta de desarrollo sigue en su rama y con su commit.
+        self.assertEqual(git(sibling, "rev-parse", "--abbrev-ref", "HEAD"), "prueba")
+        self.assertTrue((sibling / "prueba.py").is_file())
+
+    def test_development_commit_reworked_upstream_does_not_block_the_bar(self) -> None:
+        # 2026-12-26: la barra copió el commit de jugoo-crono y chocó con el main
+        # de GitHub, que ya traía ese mismo trabajo retocado.
+        work, sibling = self.make_sibling_worktrees()
+        (self.upstream / "prueba.py").write_text("p = 2\n", encoding="utf-8")
+        self.commit("prueba, retocada")
+        self.update(AIDYCOS_JUGOO_SOURCE=str(sibling))
+        self.assert_bar_follows_github(work, sibling)
+        (self.upstream / "prueba.py").write_text("p = 3\n", encoding="utf-8")
+        self.commit("otra")
+        self.update()
+        self.assert_bar_follows_github(work, sibling)
+
+    def test_clean_main_in_config_is_kept_when_leaving_a_development_folder(self) -> None:
+        work, sibling = self.make_sibling_worktrees()
+        git(work, "switch", "-q", "--detach")
+        git(self.dest, "switch", "-q", "main")
+        (sibling / "notas").mkdir()
+        (sibling / "notas" / "a.json").write_text("{}", encoding="utf-8")
+        (self.upstream / "nuevo.py").write_text("y = 1\n", encoding="utf-8")
+        self.commit("dos")
+        self.update(AIDYCOS_JUGOO_SOURCE=str(sibling))
+        self.assert_bar_follows_github(work, sibling)
+        self.assertEqual(git(self.dest, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertTrue((self.dest / "notas" / "a.json").is_file())
+        self.assertEqual(list(self.config.glob("jugoo.*")), [])
+
     def test_bar_in_a_sibling_worktree_takes_over_config(self) -> None:
         work, sibling = self.make_sibling_worktrees()
         self.update(AIDYCOS_JUGOO_SOURCE=str(sibling))
-        self.assertTrue((self.dest / "prueba.py").is_file())
+        self.assert_bar_follows_github(work, sibling)
         kept = self.config / "jugoo.aidycos-preserved"
         listed = git(work, "worktree", "list", "--porcelain")
         # La copia apartada sigue siendo un worktree válido, en su nueva ruta.
@@ -205,19 +240,42 @@ class JugooHomeTests(unittest.TestCase):
         kept = self.config / "jugoo.aidycos-preserved"
         self.dest.rename(kept)
         self.update(AIDYCOS_JUGOO_SOURCE=str(sibling))
-        self.assertTrue((self.dest / "prueba.py").is_file())
+        self.assert_bar_follows_github(work, sibling)
         self.assertEqual(git(kept, "rev-parse", "--abbrev-ref", "HEAD"), "barra")
         self.assertNotIn("prunable", git(work, "worktree", "list", "--porcelain"))
 
-    def test_development_checkout_elsewhere_is_copied_and_left_alone(self) -> None:
+    def test_development_checkout_elsewhere_is_left_alone(self) -> None:
         dev = self.home / "Documentos" / "jugoo"
         dev.parent.mkdir()
         subprocess.run(["git", "clone", "-q", str(self.upstream), str(dev)], check=True)
         (dev / "a-medias.py").write_text("z = 1\n", encoding="utf-8")
+        (dev / "notas").mkdir()
+        (dev / "notas" / "a.json").write_text("{}", encoding="utf-8")
         self.source_file.write_text(f"{dev}\n", encoding="utf-8")
         self.update(AIDYCOS_JUGOO_SOURCE=str(dev))
         self.assertTrue((dev / "a-medias.py").is_file())
-        self.assertTrue((self.dest / "a-medias.py").is_file())
+        self.assertFalse((self.dest / "a-medias.py").exists())
+        self.assertTrue((self.dest / ".aidycos-managed").is_file())
+        self.assertTrue((self.dest / "notas" / "a.json").is_file())
+
+    def test_merging_github_into_the_users_checkout_restarts_the_bar(self) -> None:
+        # 2026-12-27: la fusión traía Jugoo nuevo y la barra seguía con el viejo.
+        subprocess.run(["git", "clone", "-q", str(self.upstream), str(self.dest)], check=True)
+        (self.dest / "propio.py").write_text("x = 1\n", encoding="utf-8")
+        git(self.dest, "add", ".")
+        git(self.dest, "commit", "-q", "-m", "propio")
+        self.source_file.write_text(f"{self.dest}\n", encoding="utf-8")
+        (self.upstream / "nuevo.py").write_text("y = 1\n", encoding="utf-8")
+        self.commit("dos")
+        self.assertIn("changed=1", self.update())
+        self.assertTrue((self.dest / "nuevo.py").is_file())
+        self.assertTrue((self.dest / "propio.py").is_file())
+        # Sin nada nuevo, o si no se pudo fusionar, la barra no se reinicia.
+        self.assertIn("changed=0", self.update())
+        (self.upstream / "propio.py").write_text("x = 2\n", encoding="utf-8")
+        self.commit("choca")
+        self.assertIn("changed=0", self.update())
+        self.assertTrue((self.data / "aidycos" / "jugoo-pendiente").is_file())
 
     def test_new_machine_installs_in_config(self) -> None:
         self.update()

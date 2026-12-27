@@ -115,7 +115,7 @@ AIDYCOS_JUGOO_SOURCE="$HOME/Documentos/Proyectos_AidyC/AidyCOS/jugoo" \
   ./scripts/install-debian-profile.sh --no-reboot
 ```
 
-La ruta indicada se copia a `~/.config/jugoo`; sin esa variable, se clona `main` del fork. Los equipos que tenían Jugoo en `/opt/aidyc/jugoo` (o en otra carpeta) pasan a `~/.config/jugoo` en la siguiente actualización: se llevan las notas y las fotos de perfil, y la copia de `/opt` se quita cuando la barra ya usa la nueva. Si ya existía un `~/.config/jugoo` que no instaló AidyCOS, se conserva como `~/.config/jugoo.aidycos-preserved`. Cada actualización reemplaza la copia que instala AidyCOS; si la editaste, la versión con tus cambios queda en `~/.config/jugoo.aidycos-cambios-<fecha>`. Puedes forzar otra rama con `AIDYCOS_JUGOO_REF`.
+La ruta indicada se copia a `~/.config/jugoo`; sin esa variable, se clona `main` del fork. Los equipos que tenían Jugoo en `/opt/aidyc/jugoo` (o entre los datos de AidyCOS) pasan a `~/.config/jugoo` en la siguiente actualización: se llevan las notas y las fotos de perfil, y la copia de `/opt` se quita cuando la barra ya usa la nueva. Si la barra usaba una carpeta de desarrollo, esa carpeta no se toca y la barra pasa al `main` de GitHub en `~/.config/jugoo`; para ver una rama de trabajo en la barra, usa «Probar en la barra» de AidyShip. Si ya existía un `~/.config/jugoo` que no instaló AidyCOS, se conserva como `~/.config/jugoo.aidycos-preserved`. Cada actualización reemplaza la copia que instala AidyCOS; si la editaste, la versión con tus cambios queda en `~/.config/jugoo.aidycos-cambios-<fecha>`. Puedes forzar otra rama con `AIDYCOS_JUGOO_REF`.
 
 ### Actualizar
 
