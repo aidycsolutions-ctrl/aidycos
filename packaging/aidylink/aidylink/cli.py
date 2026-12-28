@@ -66,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ui.add_argument("--open-target", default="", help=argparse.SUPPRESS)
     sub.add_parser("status", help="Estado del daemon")
     sub.add_parser("peers", help="Pares online en la LAN")
+    p_phones = sub.add_parser("phones", help="Teléfonos emparejados con AidyC_launcher")
+    p_phones.add_argument("--forget", default="", metavar="ID", help="Quitar el acceso a un teléfono")
 
     p_send = sub.add_parser("send", help="Enviar texto (LAN preferido, cloud fallback)")
     p_send.add_argument(
@@ -209,6 +211,10 @@ def main(argv: list[str] | None = None) -> int:
             resp = control_request({"cmd": "status"})
         elif args.cmd == "peers":
             resp = control_request({"cmd": "peers"})
+        elif args.cmd == "phones":
+            resp = control_request(
+                {"cmd": "phone_forget", "node_id": args.forget} if args.forget else {"cmd": "phones"}
+            )
         elif args.cmd == "send":
             if not args.to and not args.host:
                 print("Indica destinatario o --host", file=sys.stderr)
@@ -226,6 +232,13 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
+    if args.cmd == "phones" and resp.get("ok") and not args.forget:
+        for phone in resp.get("phones") or []:
+            state = "conectado" if phone.get("online") else "desconectado"
+            print(f"{phone['node_id']}\t{phone['display_name']}\t{state}")
+        if not resp.get("phones"):
+            print("(ningún teléfono emparejado)")
+        return 0
     if args.cmd == "peers":
         peers = resp.get("peers") or []
         if not peers:

@@ -15,6 +15,26 @@ Cada equipo corre un daemon de usuario. Los pares se anuncian en la LAN;
 si el destinatario no está online localmente y hay token AidyChat, el
 mensaje se enruta por la API `/aidychat`.
 
+## Teléfonos
+
+| Puerto | Quién | Qué ofrece |
+| --- | --- | --- |
+| 47835 HTTP | Navegador del teléfono (QR) | Chat y adjuntos de hasta 15 MB; sesión de 12 h |
+| 47836 TLS | AidyC_launcher | Lo anterior, más portapapeles compartido y archivos de hasta 4 GB en `Descargas/Del móvil` |
+
+El certificado se crea solo en `~/.local/share/aidylink/tls/` (necesita `openssl`) y el
+teléfono recuerda su huella. Si se borra esa carpeta, hay que emparejar de nuevo.
+Un teléfono sin uso caduca a los 90 días. Cinco códigos fallidos desde un equipo,
+o veinte en total, bloquean el emparejamiento 10 minutos.
+
+```bash
+aidylink phones               # teléfonos con acceso
+aidylink phones --forget ID   # quitarle el acceso a uno
+```
+
+El portapapeles solo se vigila con un teléfono conectado que lo haya activado, y no
+comparte lo que un gestor de contraseñas marque como secreto. Necesita `wl-clipboard`.
+
 ## Aplicación de escritorio y notificaciones
 
 En el PC de desarrollo (o una máquina ya instalada):

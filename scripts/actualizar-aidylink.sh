@@ -36,6 +36,14 @@ rm -f "${wants_dir}/aidylink.service"
 ln -sfn "${user_unit_dir}/aidylink.timer" "${wants_dir}/aidylink.timer"
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 systemctl --user enable --now aidylink.timer >/dev/null 2>&1 || true
+# Una copia vieja en la carpeta del usuario tiene prioridad sobre /opt y taparía
+# lo recién instalado. Se aparta, no se borra.
+overlay="${HOME}/.local/share/aidycos/aidylink-overlay"
+if [[ -d "${overlay}" ]]; then
+  apartada="${overlay}.anterior-$(date +%Y%m%d-%H%M%S)"
+  mv -n -- "${overlay}" "${apartada}"
+  echo "Había una copia anterior de AidyLink que tapaba la actualización; quedó en ${apartada}"
+fi
 if systemctl --user is-active --quiet aidylink.service; then
   systemctl --user restart aidylink.service >/dev/null 2>&1 || true
 fi

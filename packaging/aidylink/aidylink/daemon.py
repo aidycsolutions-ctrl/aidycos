@@ -28,7 +28,7 @@ from .notify import (
     ui_instance_running,
 )
 from .pairing import PairingService
-from .paths import config_path, control_socket_path, data_dir, runtime_dir
+from .paths import config_path, control_socket_path, data_dir, downloads_dir, runtime_dir
 from .router import MessageRouter
 
 LOGGER = logging.getLogger(__name__)
@@ -64,6 +64,10 @@ class AidylinkDaemon:
             check_pin=self.pairing.verify_pin,
             list_lan_peers=self._mobile_peer_list,
             send_from_mobile=self._send_from_mobile,
+            state_dir=data_dir(),
+            pair_codes=self.pairing.active_codes,
+            receive_file=self._receive_mobile_file,
+            downloads_dir=downloads_dir() / "Del móvil",
         )
         self._control_server: asyncio.AbstractServer | None = None
         self._inbox_path = data_dir() / "inbox.jsonl"
@@ -298,6 +302,30 @@ class AidylinkDaemon:
         except RuntimeError:
             return
         loop.create_task(self.mobile.broadcast_message(message))
+
+    async def _receive_mobile_file(
+        self, from_id: str, from_name: str, path: Path, mime: str
+    ) -> dict[str, Any]:
+        """A file AidyC_launcher left in the downloads folder: log it and tell."""
+        kind = mime.split("/", 1)[0]
+        message = LinkMessage.create(
+            from_id=from_id,
+            from_name=f"{from_name} (móvil)",
+            to_id=self.cfg.node_id,
+            text="",
+            team_id=self.cfg.team_id,
+            via="lan",
+            kind=kind if kind in ("image", "video") else "file",
+            filename=path.name,
+            mime=mime,
+            media_path=str(path),
+        )
+        self._persist(message)
+        await self.mobile.broadcast_message(message)
+        await asyncio.to_thread(
+            notify, f"Archivo de {from_name}", f"{path.name} está en Descargas/Del móvil"
+        )
+        return {}
 
     async def _send_from_mobile(
         self,
@@ -631,6 +659,15 @@ class AidylinkDaemon:
             status["mobile_url"] = urls[0] if urls else ""
             status["mobiles"] = len(self.mobile.list_sessions())
             return status
+        if cmd == "phones":
+            online = {s["node_id"] for s in self.mobile.list_sessions()}
+            phones = self.mobile.devices.public_list() if self.mobile.devices else []
+            for phone in phones:
+                phone["online"] = phone["node_id"] in online
+            return {"ok": True, "phones": phones}
+        if cmd == "phone_forget":
+            ok = self.mobile.forget_device(str(req.get("node_id") or ""))
+            return {"ok": ok} if ok else {"ok": False, "error": "Ese teléfono no está emparejado"}
         if cmd == "pair_join":
             pin = str(req.get("pin") or "").strip()
             hosts = [h.host for h in self.discovery.list_mismatches()]

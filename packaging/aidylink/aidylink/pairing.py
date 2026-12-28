@@ -118,6 +118,12 @@ class PairingService:
             "group_code": code,
         }
 
+    def active_codes(self) -> list[str]:
+        """Codes accepted right now: the temp PIN, if alive, and the group code."""
+        session = self._session
+        codes = [session.pin] if session and session.active else []
+        return [*codes, self.group_code()]
+
     def verify_pin(self, pin: str) -> bool:
         """True for active temp PIN or the permanent group code (does not consume)."""
         candidate = str(pin or "").strip()

@@ -30,6 +30,22 @@ def runtime_dir() -> Path:
     return path
 
 
+def downloads_dir() -> Path:
+    """The user's downloads folder, whatever their language calls it."""
+    try:
+        for line in (
+            (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ):
+            if line.startswith("XDG_DOWNLOAD_DIR="):
+                value = line.split("=", 1)[1].strip().strip('"')
+                return Path(value.replace("$HOME", str(Path.home())))
+    except OSError:
+        pass
+    return Path.home() / "Downloads"
+
+
 def config_path() -> Path:
     return config_dir() / "config.json"
 

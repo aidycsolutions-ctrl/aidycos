@@ -2,6 +2,10 @@
 
 The phone is a thin client of this PC. Messages are relayed through the host
 daemon onto the existing LAN/cloud router; no team_secret leaves the PC.
+
+Two doors share this code: plain HTTP for the QR page in a phone browser, and
+TLS for AidyC_launcher. Remembered phones, the shared clipboard and direct
+files exist only on the TLS one.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ import hashlib
 import json
 import logging
 import secrets
+import shutil
 import struct
 import time
 import uuid
@@ -21,9 +26,11 @@ from urllib.parse import urlparse
 
 from pathlib import Path
 
-from . import MOBILE_PORT, PROTOCOL
+from . import MOBILE_PORT, MOBILE_TLS_PORT, PROTOCOL
 from .config import LinkConfig
 from .messages import MAX_ATTACHMENT_BYTES, LinkMessage
+from .mobile_clipboard import MAX_CHARS, ClipboardBridge
+from .mobile_security import DeviceStore, PinGuard, load_tls, make_proof, match_proof
 from .netutil import detect_lan_ip
 
 LOGGER = logging.getLogger(__name__)
@@ -31,6 +38,21 @@ LOGGER = logging.getLogger(__name__)
 SendHandler = Callable[..., Awaitable[dict[str, Any]]]
 PeersProvider = Callable[[], list[dict[str, Any]]]
 PinChecker = Callable[[str], bool]
+FileHandler = Callable[..., Awaitable[dict[str, Any]]]
+
+MAX_FILE_BYTES = 4 * 1024**3
+DISK_RESERVE_BYTES = 512 * 1024**2
+MAX_HELLO_BYTES = 8 * 1024
+MAX_FRAME_BYTES = MAX_ATTACHMENT_BYTES * 4 // 3 + 64 * 1024
+
+
+def free_name(folder: Path, name: str) -> Path:
+    """``foto.jpg``, ``foto (2).jpg``…: never overwrites a file."""
+    stem, suffix = Path(name).stem or "archivo", Path(name).suffix
+    target, n = folder / f"{stem}{suffix}", 2
+    while target.exists():
+        target, n = folder / f"{stem} ({n}){suffix}", n + 1
+    return target
 
 
 MOBILE_HTML = r"""<!DOCTYPE html>
@@ -444,6 +466,8 @@ class MobileSession:
     token: str
     writer: asyncio.StreamWriter
     connected_at: float = field(default_factory=time.time)
+    secure: bool = False
+    clipboard: bool = False
 
 
 class MobileGateway:
@@ -457,6 +481,11 @@ class MobileGateway:
         list_lan_peers: PeersProvider,
         send_from_mobile: SendHandler,
         port: int | None = None,
+        tls_port: int | None = None,
+        state_dir: Path | None = None,
+        pair_codes: Callable[[], list[str]] | None = None,
+        receive_file: FileHandler | None = None,
+        downloads_dir: Path | None = None,
     ) -> None:
         self.cfg = cfg
         self.check_pin = check_pin
@@ -468,14 +497,31 @@ class MobileGateway:
         self._idents: dict[str, MobileIdentity] = {}  # token -> identity
         self._history: list[dict[str, Any]] = []
         self._media_index: dict[str, Path] = {}
+        self.guard = PinGuard()
+        self.tls_port = int(tls_port or MOBILE_TLS_PORT)
+        self.fingerprint = ""
+        self._tls_server: asyncio.AbstractServer | None = None
+        self._state_dir = state_dir
+        self.devices = DeviceStore(state_dir / "phones.json") if state_dir else None
+        self._pair_codes = pair_codes or (lambda: [])
+        self._receive_file = receive_file
+        self._downloads_dir = downloads_dir
+        self.clipboard = ClipboardBridge(self._clipboard_changed)
 
     def _purge_idents(self) -> None:
         dead = [tok for tok, ident in self._idents.items() if not ident.active]
         for tok in dead:
             self._idents.pop(tok, None)
 
-    def resolve_token(self, token: str) -> MobileIdentity | None:
+    def resolve_token(self, token: str, *, secure: bool = False) -> MobileIdentity | None:
         self._purge_idents()
+        if secure:
+            # Remembered phones only count over TLS, and browser tokens never do.
+            item = self.devices.find((token or "").strip()) if self.devices else None
+            if item is None:
+                return None
+            self.devices.seen(item["node_id"])
+            return MobileIdentity(item["node_id"], item["display_name"], token.strip())
         ident = self._idents.get((token or "").strip())
         if ident is None or not ident.active:
             return None
@@ -561,8 +607,103 @@ class MobileGateway:
             port=self.port,
         )
         LOGGER.info("mobile gateway on http://%s:%s/", self.lan_ip, self.port)
+        if self._state_dir is None:
+            return
+        try:
+            context, self.fingerprint = await asyncio.to_thread(
+                load_tls, self._state_dir / "tls"
+            )
+            self._tls_server = await asyncio.start_server(
+                self._handle_secure,
+                host="0.0.0.0",
+                port=self.tls_port,
+                ssl=context,
+                ssl_handshake_timeout=8.0,
+            )
+            LOGGER.info("AidyC_launcher gateway on tls/%s", self.tls_port)
+        except (OSError, RuntimeError, ValueError) as exc:
+            LOGGER.warning("sin canal cifrado para AidyC_launcher: %s", exc)
+
+    async def _handle_secure(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        await self._handle(reader, writer, secure=True)
+
+    # ------------------------------------------------------- shared clipboard
+    def _refresh_clipboard_watch(self) -> None:
+        self.clipboard.watch(any(s.clipboard for s in self._sessions.values()))
+
+    async def _clipboard_changed(self, text: str) -> None:
+        for session in list(self._sessions.values()):
+            if session.clipboard:
+                await self._send_clipboard(session, text)
+
+    async def _send_clipboard(self, session: MobileSession, text: str) -> None:
+        try:
+            await self._ws_send_text(
+                session.writer,
+                json.dumps({"type": "clipboard", "text": text}, ensure_ascii=False),
+            )
+        except Exception:
+            session.writer.close()
+
+    async def _handle_secure_message(
+        self, session: MobileSession, mtype: str, msg: dict[str, Any]
+    ) -> bool:
+        """Messages only AidyC_launcher sends. True when it was one of them."""
+        if mtype == "clipboard":
+            text = str(msg.get("text") or "")
+            ok = await self.clipboard.write(text)
+            if ok:
+                for other in list(self._sessions.values()):
+                    if other is not session and other.clipboard:
+                        await self._send_clipboard(other, text)
+            reply = {"type": "clipboard_ok"} if ok else {
+                "type": "error",
+                "error": "El texto es demasiado largo"
+                if len(text) > MAX_CHARS
+                else "El PC no pudo usar su portapapeles",
+            }
+            await self._ws_send_text(session.writer, json.dumps(reply, ensure_ascii=False))
+            return True
+        if mtype == "clipboard_sync":
+            text = str(msg.get("text") or "")
+            if text:
+                # Copied on the phone while away: it wins over what the PC had.
+                await self.clipboard.write(text)
+            session.clipboard = bool(msg.get("on"))
+            if session.clipboard and not text:
+                await self.clipboard.send_current(
+                    lambda current: self._send_clipboard(session, current)
+                )
+            self._refresh_clipboard_watch()
+            return True
+        if mtype == "forget":
+            self.forget_device(session.node_id)
+            return True
+        return False
+
+    def forget_device(self, node_id: str) -> bool:
+        """Revoke a remembered phone and hang up if it is connected."""
+        known = bool(self.devices and self.devices.forget(node_id))
+        session = self._sessions.pop(node_id, None)
+        if session is not None:
+            session.writer.close()
+        self._refresh_clipboard_watch()
+        return known
+
+    @staticmethod
+    def _hang_up(server: asyncio.AbstractServer) -> None:
+        server.close()
+        # Python 3.13 waits for every open connection; do not let one block exit.
+        close_clients = getattr(server, "close_clients", None)
+        if close_clients is not None:
+            close_clients()
 
     async def stop(self) -> None:
+        await self.clipboard.stop()
         for session in list(self._sessions.values()):
             try:
                 session.writer.close()
@@ -571,9 +712,13 @@ class MobileGateway:
         self._sessions.clear()
         self._idents.clear()
         if self._server is not None:
-            self._server.close()
+            self._hang_up(self._server)
             await self._server.wait_closed()
             self._server = None
+        if self._tls_server is not None:
+            self._hang_up(self._tls_server)
+            await self._tls_server.wait_closed()
+            self._tls_server = None
 
     async def broadcast_message(self, message: LinkMessage | dict[str, Any]) -> None:
         data = self._public_message(message)
@@ -620,6 +765,8 @@ class MobileGateway:
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
+        *,
+        secure: bool = False,
     ) -> None:
         try:
             request_line = await asyncio.wait_for(reader.readline(), timeout=8.0)
@@ -636,6 +783,19 @@ class MobileGateway:
             parsed = urlparse(target)
             path = parsed.path or "/"
 
+            if secure and path != "/ws":
+                ident = self.resolve_token(self._bearer_token(headers), secure=True)
+                if ident is None:
+                    await self._http_json(writer, 401, {
+                        "ok": False, "error": "Este teléfono ya no está emparejado",
+                    })
+                elif method == "GET" and path.startswith("/media/"):
+                    await self._serve_media(writer, path[len("/media/") :])
+                elif method == "POST" and path == "/api/archivo":
+                    await self._http_file(reader, writer, headers, ident)
+                else:
+                    await self._http_response(writer, 404, b"not found")
+                return
             if method == "GET" and path in ("/", "/index.html"):
                 body = MOBILE_HTML.encode("utf-8")
                 await self._http_response(
@@ -677,7 +837,7 @@ class MobileGateway:
                 )
                 return
             if method == "GET" and path == "/ws":
-                await self._websocket(reader, writer, headers)
+                await self._websocket(reader, writer, headers, secure=secure)
                 return
             await self._http_response(writer, 404, b"not found")
         except Exception as exc:
@@ -693,6 +853,69 @@ class MobileGateway:
         if auth.lower().startswith("bearer "):
             return auth[7:].strip()
         return headers.get("x-aidy-token", "").strip()
+
+    async def _http_json(
+        self, writer: asyncio.StreamWriter, status: int, data: dict[str, Any]
+    ) -> None:
+        await self._http_response(
+            writer,
+            status,
+            json.dumps(data, ensure_ascii=False).encode("utf-8"),
+            content_type="application/json",
+        )
+
+    async def _http_file(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: dict[str, str],
+        ident: MobileIdentity,
+    ) -> None:
+        """Stream a file straight to the downloads folder, never whole in RAM."""
+        from urllib.parse import unquote
+
+        try:
+            length = int(headers.get("content-length") or "0")
+        except ValueError:
+            length = 0
+        folder = self._downloads_dir
+        if self._receive_file is None or folder is None:
+            await self._http_json(writer, 404, {"ok": False, "error": "no disponible"})
+            return
+        if length <= 0:
+            await self._http_json(writer, 400, {"ok": False, "error": "El archivo está vacío"})
+            return
+        if length > MAX_FILE_BYTES:
+            await self._http_json(writer, 413, {"ok": False, "error": "El máximo es 4 GB por archivo"})
+            return
+        # Name arrives percent-encoded; only its last part counts, never a path.
+        name = unquote(headers.get("x-aidy-filename") or "").replace("\\", "/").split("/")[-1]
+        name = "".join(c for c in name if c.isprintable()).strip().lstrip(".")[-120:] or "archivo"
+        mime = headers.get("x-aidy-mime") or "application/octet-stream"
+        partial = folder / f".{uuid.uuid4().hex}.part"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(folder).free < length + DISK_RESERVE_BYTES:
+                await self._http_json(writer, 507, {"ok": False, "error": "El PC no tiene espacio suficiente"})
+                return
+            left = length
+            with partial.open("xb") as handle:
+                while left:
+                    chunk = await asyncio.wait_for(reader.read(min(left, 256 * 1024)), timeout=30.0)
+                    if not chunk:
+                        raise ConnectionError("upload cut")
+                    await asyncio.to_thread(handle.write, chunk)
+                    left -= len(chunk)
+            target = free_name(folder, name)
+            partial.rename(target)
+        except (OSError, asyncio.TimeoutError) as exc:
+            LOGGER.info("archivo del teléfono sin terminar: %s", exc)
+            await self._http_json(writer, 400, {"ok": False, "error": "No se pudo recibir el archivo completo"})
+            return
+        finally:
+            partial.unlink(missing_ok=True)
+        result = await self._receive_file(ident.node_id, ident.display_name, target, mime)
+        await self._http_json(writer, 200, {"ok": True, "filename": target.name, **result})
 
     async def _http_upload(
         self,
@@ -775,23 +998,30 @@ class MobileGateway:
         if path is None or not path.is_file():
             await self._http_response(writer, 404, b"media not found")
             return
-        try:
-            body = path.read_bytes()
-        except OSError:
-            await self._http_response(writer, 404, b"media not found")
-            return
         import mimetypes
+        from urllib.parse import quote
 
         ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        await self._http_response(
-            writer,
-            200,
-            body,
-            content_type=ctype,
-            extra_headers=[
-                ("Content-Disposition", f'inline; filename="{path.name}"'),
-            ],
-        )
+        try:
+            with path.open("rb") as handle:
+                size = path.stat().st_size
+                writer.write(
+                    (
+                        "HTTP/1.1 200 OK\r\n"
+                        f"Content-Type: {ctype}\r\nContent-Length: {size}\r\n"
+                        "Connection: close\r\nCache-Control: no-store\r\n"
+                        "Access-Control-Allow-Origin: *\r\n"
+                        f"Content-Disposition: inline; filename*=UTF-8''{quote(path.name)}\r\n\r\n"
+                    ).encode("ascii")
+                )
+                # Received files can be large: send them piece by piece.
+                while chunk := await asyncio.to_thread(handle.read, 256 * 1024):
+                    writer.write(chunk)
+                    await writer.drain()
+        except OSError as exc:
+            LOGGER.debug("media %s: %s", key, exc)
+        finally:
+            writer.close()
 
     async def _read_headers(self, reader: asyncio.StreamReader) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -818,9 +1048,10 @@ class MobileGateway:
         content_type: str = "text/plain; charset=utf-8",
         extra_headers: list[tuple[str, str]] | None = None,
     ) -> None:
-        reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 101: "Switching Protocols"}.get(
-            status, "OK"
-        )
+        reason = {
+            200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found",
+            413: "Payload Too Large", 507: "Insufficient Storage",
+        }.get(status, "OK")
         lines = [
             f"HTTP/1.1 {status} {reason}",
             f"Content-Type: {content_type}",
@@ -845,6 +1076,8 @@ class MobileGateway:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         headers: dict[str, str],
+        *,
+        secure: bool = False,
     ) -> None:
         key = headers.get("sec-websocket-key", "").strip()
         if not key or headers.get("upgrade", "").lower() != "websocket":
@@ -866,11 +1099,20 @@ class MobileGateway:
         await writer.drain()
 
         session: MobileSession | None = None
+        host = str((writer.get_extra_info("peername") or ("?",))[0])
         try:
             while True:
-                data = await self._ws_recv_text(reader)
+                if session is None:
+                    # Strangers get little memory and little time.
+                    data = await asyncio.wait_for(
+                        self._ws_recv_text(reader, MAX_HELLO_BYTES), timeout=60.0
+                    )
+                else:
+                    data = await self._ws_recv_text(reader)
                 if data is None:
                     break
+                if not data:
+                    continue
                 try:
                     msg = json.loads(data)
                 except ValueError:
@@ -897,9 +1139,10 @@ class MobileGateway:
                     resume_token = str(msg.get("token") or "").strip()
                     name = str(msg.get("name") or "").strip()[:40]
                     resume = False
+                    pc_proof = ""
                     ident: MobileIdentity | None = None
                     if resume_token:
-                        ident = self.resolve_token(resume_token)
+                        ident = self.resolve_token(resume_token, secure=secure)
                         if ident is None:
                             await self._ws_send_text(
                                 writer,
@@ -913,6 +1156,8 @@ class MobileGateway:
                             continue
                         if name:
                             ident.display_name = name
+                            if secure and self.devices:
+                                self.devices.seen(ident.node_id, name)
                         resume = True
                     else:
                         if len(name) < 2:
@@ -923,7 +1168,35 @@ class MobileGateway:
                                 ),
                             )
                             continue
-                        if not self.check_pin(pin):
+                        wait = self.guard.wait_seconds(host)
+                        if wait:
+                            await self._ws_send_text(
+                                writer,
+                                json.dumps(
+                                    {
+                                        "type": "error",
+                                        "error": "Demasiados intentos. Espera "
+                                        f"{max(1, (wait + 59) // 60)} min y vuelve a probar.",
+                                    }
+                                ),
+                            )
+                            continue
+                        if secure:
+                            # Counted before the slow check: parallel tries can't slip by.
+                            self.guard.fail(host)
+                            matched = await asyncio.to_thread(
+                                match_proof,
+                                str(msg.get("proof") or ""),
+                                self._pair_codes(),
+                                self.fingerprint,
+                            )
+                            accepted = matched is not None
+                        else:
+                            matched = None
+                            accepted = self.check_pin(pin)
+                            if not accepted:
+                                self.guard.fail(host)
+                        if not accepted:
                             await self._ws_send_text(
                                 writer,
                                 json.dumps(
@@ -937,7 +1210,15 @@ class MobileGateway:
                                 ),
                             )
                             continue
-                        ident = self._register_identity(name=name)
+                        self.guard.success(host)
+                        if secure and self.devices and matched:
+                            node_id, token = self.devices.add(name)
+                            ident = MobileIdentity(node_id, name, token)
+                            pc_proof = await asyncio.to_thread(
+                                make_proof, matched, self.fingerprint, "pc"
+                            )
+                        else:
+                            ident = self._register_identity(name=name)
 
                     # Replace any previous live socket for this phone.
                     old = self._sessions.get(ident.node_id)
@@ -951,6 +1232,7 @@ class MobileGateway:
                         display_name=ident.display_name,
                         token=ident.token,
                         writer=writer,
+                        secure=secure,
                     )
                     self._sessions[ident.node_id] = session
                     peers = self.list_lan_peers()
@@ -965,7 +1247,10 @@ class MobileGateway:
                                 "host_name": self.cfg.display_name,
                                 "team_id": self.cfg.team_id,
                                 "peers": peers,
-                                "history": [] if resume else self._history[-80:],
+                                # The launcher closes its channel when hidden and
+                                # drops repeats by id, so it catches up here.
+                                "history": self._history[-80:] if secure or not resume else [],
+                                **({"proof": pc_proof} if pc_proof else {}),
                             },
                             ensure_ascii=False,
                         ),
@@ -978,6 +1263,8 @@ class MobileGateway:
                     )
                     continue
 
+                if session.secure and await self._handle_secure_message(session, mtype, msg):
+                    continue
                 if mtype == "send":
                     text = str(msg.get("text") or "").strip()
                     to_id = str(msg.get("to") or "*").strip() or "*"
@@ -1012,6 +1299,7 @@ class MobileGateway:
                 current = self._sessions.get(session.node_id)
                 if current is not None and current.writer is writer:
                     self._sessions.pop(session.node_id, None)
+                self._refresh_clipboard_watch()
             try:
                 writer.close()
                 await writer.wait_closed()
@@ -1033,7 +1321,9 @@ class MobileGateway:
         writer.write(bytes(header) + payload)
         await writer.drain()
 
-    async def _ws_recv_text(self, reader: asyncio.StreamReader) -> str | None:
+    async def _ws_recv_text(
+        self, reader: asyncio.StreamReader, limit: int = MAX_FRAME_BYTES
+    ) -> str | None:
         header = await reader.readexactly(2)
         opcode = header[0] & 0x0F
         masked = (header[1] & 0x80) != 0
@@ -1042,6 +1332,8 @@ class MobileGateway:
             length = struct.unpack("!H", await reader.readexactly(2))[0]
         elif length == 127:
             length = struct.unpack("!Q", await reader.readexactly(8))[0]
+        if length > limit:
+            raise ValueError("frame too large")
         mask = await reader.readexactly(4) if masked else b""
         raw = await reader.readexactly(length)
         if masked:
