@@ -1174,14 +1174,21 @@ fi
 
 # The bar's pet types along by reading /dev/input, which only the input group may
 # do. That also lets this user's programs see every key, so it is only for them.
+# «id -nG USER» reads /etc/group; plain «id -nG», what this session really has.
+# While they differ every update asks again, and for a reboot: after a logout
+# systemd --user can stay alive and hand the bar its old groups.
 if getent group input >/dev/null 2>&1; then
+  input_dado=1
   if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx input; then
     if sudo usermod -aG input "${USER}"; then
-      echo "Usuario ${USER} añadido al grupo input: la mascota sigue el teclado (hace falta cerrar sesión)."
-      aidycos_pide sesion "permiso para que la mascota siga el teclado"
+      echo "Usuario ${USER} añadido al grupo input: la mascota sigue el teclado (hace falta reiniciar el equipo)."
     else
+      input_dado=0
       echo "Aviso: no se pudo añadir ${USER} al grupo input; la mascota no seguirá el teclado." >&2
     fi
+  fi
+  if [[ "${input_dado}" == 1 ]] && ! id -nG | tr ' ' '\n' | grep -qx input; then
+    aidycos_pide reiniciar "permiso para que la mascota siga el teclado"
   fi
 fi
 
@@ -1824,8 +1831,8 @@ restart_jugoo_shell() {
   if [[ "${owned}" != *true* ]]; then
     return 0
   fi
-  local old_pid
-  old_pid="$(jugoo_bar_pid)"
+  local old_owner
+  old_owner="$(jugoo_bar_owner || true)"
   if ! gdbus call --session --timeout 3 --dest com.jugoo.Shell \
     --object-path /com/jugoo/Shell --method org.gtk.Actions.Activate \
     restart '[]' '{}' >/dev/null 2>&1; then
@@ -1834,13 +1841,13 @@ restart_jugoo_shell() {
   fi
   # The bar relaunches itself, and nothing brought it back when the new one
   # failed to start: the desktop stayed without a bar until a reboot.
-  if jugoo_bar_back "${old_pid}"; then
+  if jugoo_bar_back "${old_owner}"; then
     echo "Barra de Jugoo reiniciada con la versión nueva."
     return 0
   fi
   echo "La barra de Jugoo no volvió sola; se arranca otra vez." >&2
   start_jugoo_bar
-  if jugoo_bar_back "${old_pid}"; then
+  if jugoo_bar_back "${old_owner}"; then
     echo "Barra de Jugoo arrancada con la versión nueva."
   else
     echo "Aviso: la barra de Jugoo no arrancó. Pulsa Super+Shift+J o cierra sesión." >&2
@@ -1848,7 +1855,7 @@ restart_jugoo_shell() {
   fi
 }
 
-# jugoo_bar_pid, jugoo_bar_back y start_jugoo_bar están en lib-actualizar.sh.
+# jugoo_bar_owner, jugoo_bar_back y start_jugoo_bar están en lib-actualizar.sh.
 restart_jugoo_shell
 # La barra vieja se cerró antes de apt. Vuelve ya si la Jugoo instalada trae el
 # arreglo; si no (checkout con cambios), al final, después del último apt-get.

@@ -204,11 +204,12 @@ rm -f "$LOCK" "$LOCK.pid"
                 launcher.parent.mkdir(parents=True)
                 launcher.write_text('#!/bin/sh\necho "launcher" >>"$CALLS"\n', encoding="utf-8")
                 launcher.chmod(0o755)
-                # The bus pid changes after the restart only when the bar comes back.
+                # «restart» uses execv and keeps the PID: what changes when the bar
+                # comes back is its unique bus name.
                 pid_body = (
                     'n=$(cat "$CALLS.n" 2>/dev/null || echo 0); echo $((n+1)) >"$CALLS.n"; '
-                    'if [ "$n" -eq 0 ] || [ "$BACK" != 1 ]; then echo "(uint32 100,)"; '
-                    'else echo "(uint32 200,)"; fi'
+                    'if [ "$n" -eq 0 ] || [ "$BACK" != 1 ]; then echo "(\':1.10\',)"; '
+                    'else echo "(\':1.20\',)"; fi'
                 )
                 for name, body in (
                     ("systemctl", 'echo "systemctl $*" >>"$CALLS"'),
@@ -216,7 +217,7 @@ rm -f "$LOCK" "$LOCK.pid"
                         "gdbus",
                         'echo "gdbus $*" >>"$CALLS"\n'
                         'case "$*" in *NameHasOwner*) echo "($OWNED,)";; '
-                        f'*GetConnectionUnixProcessID*) {pid_body};; esac',
+                        f'*GetNameOwner*) {pid_body};; esac',
                     ),
                 ):
                     tool = bin_dir / name

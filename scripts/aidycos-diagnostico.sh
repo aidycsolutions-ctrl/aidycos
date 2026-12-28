@@ -46,7 +46,7 @@ id -nG "$(id -un)" | tr ' ' '\n' | grep -qx input && echo "usuario en el grupo i
 gid="$(getent group input | cut -d: -f3)"
 for p in $(pgrep -f 'jugoo_aidycos_boot.py$|-m shell$'); do
   grep '^Groups:' "/proc/$p/status" | tr '\t ' '\n\n' | grep -qx "${gid:-x}" \
-    && echo "barra $p con permiso: si" || echo "barra $p con permiso: NO (cerrar sesión o reiniciar)"
+    && echo "barra $p con permiso: si" || echo "barra $p con permiso: NO (reiniciar el equipo)"
 done
 ls -l /dev/input/by-id /dev/input/by-path 2>/dev/null | grep -- '-event-kbd' || echo "sin teclados en /dev/input/by-*"
 

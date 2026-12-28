@@ -18,12 +18,12 @@ def bloque() -> str:
 
 
 class PermisoTecladoTests(unittest.TestCase):
-    def correr(self, grupos: str, sudo: str = "exit 0") -> tuple[str, str, str]:
+    def correr(self, grupos: str, sudo: str = "exit 0", sesion: str = "ana sudo") -> tuple[str, str, str]:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             for nombre, cuerpo in {
                 "getent": "exit 0",
-                "id": f"echo {grupos}",
+                "id": f'if [ $# -gt 1 ]; then echo {grupos}; else echo {sesion}; fi',
                 "sudo": f'echo "$*" >>"{base}/ordenes"; {sudo}',
             }.items():
                 (base / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
@@ -34,11 +34,14 @@ class PermisoTecladoTests(unittest.TestCase):
             lee = lambda n: (base / n).read_text().strip() if (base / n).exists() else ""
             return lee("ordenes"), lee("pide"), r.stderr
 
-    def test_se_da_una_vez_y_pide_cerrar_sesion(self) -> None:
-        self.assertEqual(self.correr("ana sudo")[:2], ("usermod -aG input ana", "sesion"))
+    def test_se_da_una_vez_y_pide_reiniciar(self) -> None:
+        self.assertEqual(self.correr("ana sudo")[:2], ("usermod -aG input ana", "reiniciar"))
+
+    def test_sigue_pidiendo_reiniciar_mientras_la_sesion_no_lo_tenga(self) -> None:
+        self.assertEqual(self.correr("ana input sudo"), ("", "reiniciar", ""))
 
     def test_quien_ya_lo_tiene_no_nota_nada(self) -> None:
-        self.assertEqual(self.correr("ana input sudo"), ("", "", ""))
+        self.assertEqual(self.correr("ana input sudo", sesion="ana input sudo"), ("", "", ""))
 
     def test_si_falla_avisa_y_la_actualizacion_sigue(self) -> None:
         _sudo, pide, error = self.correr("ana inputs", "exit 1")

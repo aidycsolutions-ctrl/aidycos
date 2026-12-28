@@ -171,20 +171,21 @@ aidycos_preparado() {
 }
 
 # ------------------------------------------------------ barra de Jugoo y apt
-# PID that owns com.jugoo.Shell on the session bus, empty when nobody does.
-jugoo_bar_pid() {
+# Nombre único de la barra en D-Bus (:1.42); vacío si no está. No sirve su PID:
+# «restart» usa execv y lo conserva, pero cada arranque abre otra conexión.
+jugoo_bar_owner() {
   gdbus call --session --timeout 2 --dest org.freedesktop.DBus \
     --object-path /org/freedesktop/DBus \
-    --method org.freedesktop.DBus.GetConnectionUnixProcessID com.jugoo.Shell 2>/dev/null \
-    | sed -n 's/.*uint32 \([0-9][0-9]*\).*/\1/p'
+    --method org.freedesktop.DBus.GetNameOwner com.jugoo.Shell 2>/dev/null \
+    | sed -n "s/.*'\(:[0-9.]*\)'.*/\1/p"
 }
 
-# Waits for a bar other than OLD_PID. Slow PCs need several seconds to start it.
+# Waits for a bar other than OLD_OWNER. Slow PCs need several seconds to start it.
 jugoo_bar_back() {
-  local old_pid="$1" pid _try
+  local old_owner="$1" owner _try
   for _try in $(seq "${JUGOO_RESTART_WAIT:-60}"); do
-    pid="$(jugoo_bar_pid)"
-    if [[ -n "${pid}" && "${pid}" != "${old_pid}" ]]; then
+    owner="$(jugoo_bar_owner)"
+    if [[ -n "${owner}" && "${owner}" != "${old_owner}" ]]; then
       return 0
     fi
     sleep 0.5
