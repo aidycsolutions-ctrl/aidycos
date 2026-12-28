@@ -11,7 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "aidycos_download_dir",
-    ROOT / "packaging" / "thunar" / "aidycos-download-dir.py",
+    ROOT / "packaging" / "archivos" / "aidycos-download-dir.py",
 )
 assert SPEC and SPEC.loader
 ddl = importlib.util.module_from_spec(SPEC)

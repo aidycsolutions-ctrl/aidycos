@@ -68,15 +68,13 @@ apt = [
   "sddm",
   "slurp",
   "synaptic",
-  "thunar",
-  # USB remount stack: apt installs with --no-install-recommends, so Thunar's
-  # Recommends (udisks2/gvfs/thunar-volman) never land on a clean AidyCOS box.
+  # USB remount stack: apt installs with --no-install-recommends, so
+  # udisks2/gvfs never land on a clean AidyCOS box.
   # gvfs-fuse is also a Recommends and is required for mounts under /run/user.
   "udisks2",
   "gvfs",
   "gvfs-backends",
   "gvfs-fuse",
-  "thunar-volman",
   # Canonical ~/Descargas (or Downloads) via XDG; used by aidycos-download-dir.
   "xdg-user-dirs",
   "ntfs-3g",

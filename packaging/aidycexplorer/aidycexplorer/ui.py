@@ -650,6 +650,10 @@ class ExplorerWindow(Gtk.Window):
         self.connect("selection-get", self._on_clipboard_get)
         self.connect("selection-clear-event", self._on_clipboard_clear)
         self._refresh_places()
+        # Las memorias aparecen y desaparecen del panel al montarlas o expulsarlas.
+        self._volume_monitor = Gio.VolumeMonitor.get()
+        for signal in ("mount-added", "mount-removed"):
+            self._volume_monitor.connect(signal, lambda *_: self._refresh_places())
         self._set_view_mode("list")
         self._navigate(mode, start, select=select)
 
@@ -1611,14 +1615,14 @@ class ExplorerWindow(Gtk.Window):
             self._add_place(label, f"path:{path}", PLACE_ICONS.get(label, "folder-symbolic"), "Lugares", str(path))
         self._add_place("Papelera", "trash", "user-trash-symbolic", "Lugares", "Archivos borrados")
         self._add_place("Equipo", "path:/", "drive-harddisk-symbolic", "Dispositivos", "Sistema de archivos")
-        for label, path in _mounted_places():
+        for label, path, mount in _mounted_places():
             removable = str(path).startswith(("/media/", "/run/media/", "/mnt/"))
             icon = "drive-removable-media-symbolic" if removable else "drive-harddisk-symbolic"
-            self._add_place(label, f"path:{path}", icon, "Dispositivos", str(path))
+            self._add_place(label, f"path:{path}", icon, "Dispositivos", str(path), mount=mount)
         self.places.show_all()
         self._mark_place()
 
-    def _add_place(self, label: str, kind: str, icon: str, section: str, tooltip: str = "") -> None:
+    def _add_place(self, label: str, kind: str, icon: str, section: str, tooltip: str = "", mount: Gio.Mount | None = None) -> None:
         row = Gtk.ListBoxRow()
         row.place_kind = kind  # type: ignore[attr-defined]
         row.place_section = section  # type: ignore[attr-defined]
@@ -1630,8 +1634,37 @@ class ExplorerWindow(Gtk.Window):
         text.set_xalign(0)
         text.set_ellipsize(Pango.EllipsizeMode.END)
         box.pack_start(text, True, True, 0)
+        if mount is not None and (mount.can_eject() or mount.can_unmount()):
+            eject = Gtk.Button.new_from_icon_name("media-eject-symbolic", Gtk.IconSize.MENU)
+            eject.set_relief(Gtk.ReliefStyle.NONE)
+            eject.set_tooltip_text(f"Expulsar {label}")
+            eject.connect("clicked", lambda *_: self._eject(mount, label))
+            box.pack_end(eject, False, False, 0)
         row.add(box)
         self.places.add(row)
+
+    def _eject(self, mount: Gio.Mount, label: str) -> None:
+        """Expulsa la memoria; al terminar, se puede desconectar sin perder datos."""
+        location = mount.get_root().get_path()
+        if location and self.mode == "path" and self.current.is_relative_to(location):
+            self._navigate("path", Path.home())
+        operation = Gtk.MountOperation(parent=self)
+        ejecting = mount.can_eject()
+
+        def done(source: Gio.Mount, result: Gio.AsyncResult) -> None:
+            try:
+                if ejecting:
+                    source.eject_with_operation_finish(result)
+                else:
+                    source.unmount_with_operation_finish(result)
+            except GLib.Error as error:
+                if not error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED):
+                    self._error(f"No se pudo expulsar {label}: {error.message}")
+                return
+            self.status.set_text(f"Ya puedes desconectar {label}")
+
+        start = mount.eject_with_operation if ejecting else mount.unmount_with_operation
+        start(Gio.MountUnmountFlags.NONE, operation, None, done)
 
     def _place_header(self, row: Gtk.ListBoxRow, before: Gtk.ListBoxRow | None) -> None:
         section = getattr(row, "place_section", "")
@@ -2538,8 +2571,8 @@ def _folder_count(path: Path, limit: int = 5000) -> str:
     return f"{count} elemento" + ("" if count == 1 else "s")
 
 
-def _mounted_places() -> list[tuple[str, Path]]:
-    places: list[tuple[str, Path]] = []
+def _mounted_places() -> list[tuple[str, Path, Gio.Mount]]:
+    places: list[tuple[str, Path, Gio.Mount]] = []
     try:
         monitor = Gio.VolumeMonitor.get()
         mounts = monitor.get_mounts()
@@ -2554,7 +2587,7 @@ def _mounted_places() -> list[tuple[str, Path]]:
         if not location or location in {"/", home, "/home"}:
             continue
         name = mount.get_name() or location
-        places.append((name, Path(location)))
+        places.append((name, Path(location), mount))
     return places
 
 

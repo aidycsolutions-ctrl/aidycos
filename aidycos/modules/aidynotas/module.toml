@@ -1,0 +1,9 @@
+name = "aidynotas"
+description = "Bloc de notas: leer y editar archivos de texto"
+depends_on = ["desktop-runtime"]
+
+[packages]
+apt = [
+  "python3-gi",
+  "gir1.2-gtk-3.0",
+]

@@ -26,6 +26,7 @@ KNOWN_APPLICATION_NAMES = {
     "aidycai": "AIDYCAI",
     "aidychat": "AidyChat",
     "aidycalc": "Calculadora",
+    "aidynotas": "Bloc de notas",
     "aidypaint": "AidyPaint",
     "aidycexplorer": "AidyCExplorer",
     "aidycos-onlyoffice": "OnlyOffice",
@@ -400,7 +401,7 @@ def _aidyc_application(window: Window) -> ApplicationInfo | None:
 def _is_aidyc_window(window: Window) -> bool:
     app_class = (window.app_class or "").casefold().strip()
     # Never treat AidyChat / AIDYCAI as the AidyC IDE.
-    if app_class.startswith(("aidychat", "aidycai", "aidyship", "aidyshare", "aidycalc", "aidypaint")):
+    if app_class.startswith(("aidychat", "aidycai", "aidyship", "aidyshare", "aidycalc", "aidypaint", "aidynotas")):
         return False
     if app_class in {"aidyc", "com.aidyc.aidyc"}:
         return True

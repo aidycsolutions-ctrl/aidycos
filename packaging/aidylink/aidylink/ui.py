@@ -311,6 +311,31 @@ def _stop_orphan_daemon() -> None:
             pass
 
 
+def _start_service() -> bool:
+    """Start the systemd unit, so it does not later compete with our own daemon."""
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "start", "aidylink.service"],
+            check=False,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def _wait_daemon(seconds: float) -> bool:
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if _daemon_alive():
+            return True
+        time.sleep(0.2)
+    return _daemon_alive()
+
+
 def ensure_daemon_running() -> bool:
     """Start aidylink daemon in background if the control socket is down."""
     if _daemon_alive():
@@ -318,6 +343,8 @@ def ensure_daemon_running() -> bool:
     # Common failure mode: ports still held but sock was deleted → UI sees no PCs.
     if _pids_on_aidylink_ports() or control_socket_path().exists():
         _stop_orphan_daemon()
+    if _start_service() and _wait_daemon(6.0):
+        return True
     # Prefer the installed wrapper; fall back to the same interpreter/module.
     cmd: list[str]
     local_wrapper = Path.home() / ".local" / "bin" / "aidylink"
@@ -344,13 +371,7 @@ def ensure_daemon_running() -> bool:
             start_new_session=True,
             env=os.environ.copy(),
         )
-    import time
-
-    for _ in range(40):
-        if _daemon_alive():
-            return True
-        time.sleep(0.2)
-    return _daemon_alive()
+    return _wait_daemon(8.0)
 
 
 def _first_run_setup() -> bool:

@@ -59,6 +59,7 @@ AIDYC_SPOKEN_NAMES: dict[str, tuple[str, ...]] = {
     "aidypaint": ("paint", "el paint", "el dibujo", "pintar", "el editor de dibujo"),
     "aidycexplorer": ("el explorador", "explorador de archivos", "los archivos"),
     "aidycalc": ("la calculadora",),
+    "aidynotas": ("el bloc de notas", "bloc de notas", "las notas", "notas"),
     "aidycai": ("la inteligencia artificial", "la inteligencia"),
     "aidyc-slides": ("las diapositivas", "diapositivas", "las presentaciones"),
     "aidyc-studio": ("el estudio", "studio", "el editor de videos"),
@@ -240,7 +241,7 @@ def builtin_overrides(apps: Sequence[Any]) -> tuple[VoiceCommand, ...]:
         result.append(_command(browser.id, browser.phrases, browser_id, browser.confirm, "app"))
 
     files = builtins.get("app:files")
-    files_id = _first_installed(("aidycexplorer", "thunar", "nemo"), installed)
+    files_id = _first_installed(("aidycexplorer", "nemo"), installed)
     if files is not None and files_id:
         result.append(
             _command(

@@ -1,0 +1,62 @@
+"""Window class and theme icon for Bloc de notas."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+APP_ID = "aidynotas"
+APP_NAME = "Bloc de notas"
+ICON_CANDIDATES = (
+    Path(__file__).resolve().parent.parent / "aidynotas.png",
+    Path("/usr/share/pixmaps/aidynotas.png"),
+    Path("/usr/share/icons/hicolor/256x256/apps/aidynotas.png"),
+    Path("/usr/share/icons/hicolor/128x128/apps/aidynotas.png"),
+    Path.home() / ".local/share/pixmaps/aidynotas.png",
+    Path.home() / ".local/share/icons/hicolor/256x256/apps/aidynotas.png",
+    Path.home() / ".local/share/icons/hicolor/128x128/apps/aidynotas.png",
+    Path.home() / ".local/share/aidynotas/aidynotas.png",
+)
+
+_applied = False
+
+
+def resolve_icon_path() -> Path | None:
+    for path in ICON_CANDIDATES:
+        if path.is_file():
+            return path
+    return None
+
+
+def apply_branding(window: Gtk.Window | None = None) -> None:
+    global _applied
+    icon = resolve_icon_path()
+    if not _applied:
+        GLib.set_prgname(APP_ID)
+        GLib.set_application_name(APP_NAME)
+        try:
+            Gdk.set_program_class(APP_ID)
+        except AttributeError:
+            pass
+        Gtk.Window.set_default_icon_name(APP_ID)
+        if icon is not None:
+            try:
+                Gtk.Window.set_default_icon_from_file(str(icon))
+            except GLib.Error:
+                pass
+        _applied = True
+
+    if window is None:
+        return
+    window.set_wmclass(APP_ID, APP_ID)
+    window.set_icon_name(APP_ID)
+    if icon is not None:
+        try:
+            window.set_icon_from_file(str(icon))
+        except GLib.Error:
+            pass

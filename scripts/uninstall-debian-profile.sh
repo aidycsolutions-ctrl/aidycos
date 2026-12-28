@@ -403,6 +403,26 @@ clear_viewer_mime() {
   fi
 }
 
+clear_notes_mime() {
+  local user_mime system_mime
+  user_mime="${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list"
+  system_mime="$(sys /etc/xdg/mimeapps.list)"
+  if [[ -f "${user_mime}" ]] && grep -q '^text/.*=aidynotas\.desktop$' "${user_mime}"; then
+    if [[ "${DRY_RUN}" == 1 ]]; then
+      echo "[dry-run] quitar el Bloc de notas de ${user_mime}"
+    else
+      sed -i '/^text\/.*=aidynotas\.desktop$/d' "${user_mime}"
+    fi
+  fi
+  if [[ -f "${system_mime}" ]] && grep -q '^text/.*=aidynotas\.desktop$' "${system_mime}"; then
+    if [[ "${DRY_RUN}" == 1 ]]; then
+      echo "[dry-run] quitar el Bloc de notas de ${system_mime}"
+    else
+      run_root sed -i '/^text\/.*=aidynotas\.desktop$/d' "${system_mime}"
+    fi
+  fi
+}
+
 remove_system_binaries() {
   local path
   for path in \
@@ -412,6 +432,7 @@ remove_system_binaries() {
     /usr/local/bin/aidylink \
     /usr/local/bin/aidyship \
     /usr/local/bin/aidycalc \
+    /usr/local/bin/aidynotas \
     /usr/local/bin/aidyreloj \
     /usr/local/bin/aidypaint \
     /usr/local/bin/aidycexplorer \
@@ -422,6 +443,7 @@ remove_system_binaries() {
     /usr/local/bin/aidycos-voice-setup \
     /usr/local/bin/aidycos-voz-aprender \
     /usr/local/bin/aidycos-download-dir \
+    /usr/local/bin/aidycos-archivos \
     /usr/local/bin/aidycos-prefer-external-display \
     /usr/local/bin/aidycos-numlock \
     /usr/local/bin/aidycos-boot-gfxmode \
@@ -436,6 +458,7 @@ remove_system_binaries() {
   remove_path "$(sys /usr/share/applications/aidychat.desktop)"
   remove_path "$(sys /usr/share/applications/aidyship.desktop)"
   remove_path "$(sys /usr/share/applications/aidycalc.desktop)"
+  remove_path "$(sys /usr/share/applications/aidynotas.desktop)"
   remove_path "$(sys /usr/share/applications/aidyreloj.desktop)"
   remove_path "$(sys /usr/share/applications/aidypaint.desktop)"
   remove_path "$(sys /usr/share/applications/aidypaint-visor.desktop)"
@@ -444,6 +467,7 @@ remove_system_binaries() {
   remove_path "$(sys /usr/share/pixmaps/aidychat.png)"
   remove_path "$(sys /usr/share/pixmaps/aidyship.png)"
   remove_path "$(sys /usr/share/pixmaps/aidycalc.png)"
+  remove_path "$(sys /usr/share/pixmaps/aidynotas.png)"
   remove_path "$(sys /usr/share/pixmaps/aidyreloj.png)"
   remove_path "$(sys /usr/share/pixmaps/aidypaint.png)"
   remove_path "$(sys /usr/share/pixmaps/aidycexplorer.png)"
@@ -453,6 +477,7 @@ remove_system_binaries() {
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidychat.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidyship.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidycalc.png)"
+    remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidynotas.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidyreloj.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidypaint.png)"
     remove_path "$(sys /usr/share/icons/hicolor/${size}x${size}/apps/aidycexplorer.png)"
@@ -508,6 +533,7 @@ restore_or_remove_jugoo() {
   remove_path "$(sys /opt/aidyc/aidylink)"
   remove_path "$(sys /opt/aidyc/aidyship)"
   remove_path "$(sys /opt/aidyc/aidycalc)"
+  remove_path "$(sys /opt/aidyc/aidynotas)"
   remove_path "$(sys /opt/aidyc/aidyreloj)"
   remove_path "$(sys /opt/aidyc/aidypaint)"
   remove_path "$(sys /opt/aidyc/aidycexplorer)"
@@ -628,6 +654,7 @@ remove_user_bits() {
     aidychat.desktop \
     aidyship.desktop \
     aidycalc.desktop \
+    aidynotas.desktop \
     aidyreloj.desktop \
     aidypaint.desktop \
     aidypaint-visor.desktop \
@@ -646,6 +673,7 @@ remove_user_bits() {
     remove_path "${icons}/${size}x${size}/apps/aidychat.png"
     remove_path "${icons}/${size}x${size}/apps/aidyship.png"
     remove_path "${icons}/${size}x${size}/apps/aidycalc.png"
+    remove_path "${icons}/${size}x${size}/apps/aidynotas.png"
     remove_path "${icons}/${size}x${size}/apps/aidyreloj.png"
     remove_path "${icons}/${size}x${size}/apps/aidypaint.png"
     remove_path "${icons}/${size}x${size}/apps/aidycexplorer.png"
@@ -662,6 +690,7 @@ remove_user_bits() {
     aidylink \
     aidyship \
     aidycalc \
+    aidynotas \
     aidyreloj \
     aidypaint \
     aidycexplorer
@@ -819,6 +848,7 @@ restore_boot
 restore_network
 clear_explorer_mime
 clear_viewer_mime
+clear_notes_mime
 remove_system_binaries
 restore_or_remove_jugoo
 restore_hyprland_user

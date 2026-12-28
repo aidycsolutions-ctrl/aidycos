@@ -8,6 +8,8 @@ Type=simple
 ExecStart=/usr/local/bin/aidylink daemon
 Restart=on-failure
 RestartSec=5s
+# 78: el equipo aún no tiene nombre; AidyChat inicia el servicio al ponérselo.
+RestartPreventExitStatus=78
 TimeoutStopSec=15s
 KillSignal=SIGTERM
 Environment=PYTHONUNBUFFERED=1

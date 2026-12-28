@@ -52,8 +52,10 @@ Vista previa del perfil AidyCOS para Debian 13:
   * Sembrar fondo AidyCOS e iconos del escritorio (AidyChat, Firefox, AidyCExplorer, Terminal, Calculadora, paquetes, OnlyOffice).
   * Instalar Firefox ESR como navegador por defecto del perfil.
   * Instalar Synaptic, Flatpak/Flathub y el agente Polkit para descargar OnlyOffice u otras apps.
-  * Instalar udisks2/gvfs/gvfs-fuse/thunar-volman, activar automount y thunar --daemon para USB.
-  * Unificar Descargas/Downloads (XDG) y refrescar Thunar al terminar descargas del navegador.
+  * Instalar udisks2/gvfs/gvfs-fuse y aidycos-archivos, que monta las USB y las abre en AidyCExplorer.
+  * Quitar Thunar si está instalado (se conserva si otro escritorio, como XFCE, lo necesita).
+  * Instalar Bloc de notas para leer y editar archivos de texto.
+  * Unificar Descargas/Downloads (XDG) y refrescar la carpeta al terminar descargas del navegador.
   * Instalar botones de cerrar, maximizar y minimizar, y atajos de Hyprland para ventanas y escritorios.
   * Configurar GRUB sin menú, modo gráfico con fallbacks y el splash de Plymouth con logo (apply-aidycos-boot.sh).
   * Preferir la resolución del monitor externo detectado para GRUB/Plymouth cuando exista.
@@ -1191,19 +1193,15 @@ if dpkg-query -W -f='${db:Status-Status}' pipewire-pulse 2>/dev/null | grep -qx 
   systemctl --user enable --now pipewire-pulse.socket pipewire-pulse.service >/dev/null 2>&1 || true
 fi
 
-# USB sticks need udisks2 + gvfs + Thunar daemon with automount enabled.
+# USB sticks need udisks2 + gvfs + aidycos-archivos, which mounts them.
 # A wireless mouse works without this stack (HID); removable storage does not.
-sudo install -D -m 0644 \
-  "${ROOT}/packaging/thunar/thunar-volman.xml" \
-  /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar-volman.xml
-mkdir -p "${XDG_CONFIG_HOME:-${HOME}/.config}/xfce4/xfconf/xfce-perchannel-xml"
-install -m 0644 \
-  "${ROOT}/packaging/thunar/thunar-volman.xml" \
-  "${XDG_CONFIG_HOME:-${HOME}/.config}/xfce4/xfconf/xfce-perchannel-xml/thunar-volman.xml"
-# Keep browser downloads on one folder (Descargas/Downloads) and poke Thunar
+sudo install -D -m 0755 \
+  "${ROOT}/packaging/archivos/aidycos-archivos.py" \
+  /usr/local/bin/aidycos-archivos
+# Keep browser downloads on one folder (Descargas/Downloads) and refresh it
 # when *.crdownload/*.part finalize so the final file shows up without F5.
 sudo install -D -m 0755 \
-  "${ROOT}/packaging/thunar/aidycos-download-dir.py" \
+  "${ROOT}/packaging/archivos/aidycos-download-dir.py" \
   /usr/local/bin/aidycos-download-dir
 if ! command -v xdg-user-dirs-update >/dev/null 2>&1; then
   sudo apt-get install -y --no-install-recommends xdg-user-dirs
@@ -1242,9 +1240,11 @@ install_aidylink() {
   # bindings GstWebRTC (gir1.2-gst-plugins-bad) y el transporte ICE de libnice
   # (gstreamer1.0-nice); sin ellos AidyChat no puede llamar. gtk3 muestra el
   # vídeo dentro de la ventana.
+  apt_install_missing python3-gi gir1.2-gtk-3.0
   apt_install_missing gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
     gir1.2-gst-plugins-bad-1.0 gstreamer1.0-nice gstreamer1.0-gtk3 \
-    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
+    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio \
+    || echo "Aviso: faltan paquetes de llamadas; AidyChat abre, pero sin llamadas." >&2
   # adb instala AidyC_launcher en los celulares desde AidyChat.
   apt_install_missing adb python3-qrcode \
     || echo "Aviso: sin adb, AidyChat no podrá instalar AidyC en un celular." >&2
@@ -1632,6 +1632,64 @@ install_aidypaint() {
 }
 install_aidypaint
 install_aidycexplorer
+
+install_aidynotas() {
+  local source="${ROOT}/packaging/aidynotas"
+  local app_dir=/opt/aidyc/aidynotas
+  local icon_size
+  apt_install_missing python3-gi gir1.2-gtk-3.0
+  sudo install -d -m 0755 "${app_dir}/aidynotas" /usr/local/bin /usr/share/applications
+  sudo install -m 0644 "${source}/aidynotas/"*.py "${app_dir}/aidynotas/"
+  sudo install -m 0644 "${source}/README.md" "${source}/aidynotas.png" "${app_dir}/"
+  sudo install -D -m 0644 "${source}/aidynotas.png" /usr/share/pixmaps/aidynotas.png
+  sudo install -m 0755 "${source}/aidynotas-wrapper" /usr/local/bin/aidynotas
+  sudo install -m 0644 "${source}/aidynotas.desktop" /usr/share/applications/aidynotas.desktop
+  for icon_size in 16 24 32 48 64 128 256 512; do
+    sudo install -D -m 0644 "${source}/icons/aidynotas-${icon_size}.png" \
+      "/usr/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidynotas.png"
+  done
+  # Abre los .txt, salvo que la persona haya elegido otro programa.
+  python3 -B "${source}/aidynotas/mime.py" "${HOME}/.config/mimeapps.list"
+  sudo python3 -B "${source}/aidynotas/mime.py" /etc/xdg/mimeapps.list
+  sudo chmod 0644 /etc/xdg/mimeapps.list
+  refresh_icon_cache sudo /usr/share/icons/hicolor
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+  fi
+}
+install_aidynotas
+
+# AidyCExplorer es el explorador de AidyCOS. aidycos-archivos ya monta las USB.
+retirar_thunar() {
+  local -a paquetes=()
+  local simulacion otros
+  sudo rm -f /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar-volman.xml
+  mapfile -t paquetes < <(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'thunar*' 2>/dev/null \
+    | awk '$1 == "installed" { print $2 }')
+  if ((${#paquetes[@]})); then
+    if ! simulacion="$(LC_ALL=C apt-get -s remove "${paquetes[@]}" 2>/dev/null)"; then
+      echo "Aviso: no se pudo comprobar qué usa Thunar; se deja instalado." >&2
+      return 0
+    fi
+    # Nunca llevarse por delante otro escritorio.
+    otros="$(awk '$1 == "Remv" && $2 !~ /^thunar/ { print $2 }' <<<"${simulacion}" | xargs)"
+    if [[ -n "${otros}" ]]; then
+      echo "Thunar se conserva: quitarlo también quitaría ${otros}."
+    else
+      /usr/bin/thunar --quit >/dev/null 2>&1 || true
+      if sudo apt-get remove -y "${paquetes[@]}"; then
+        echo "Se quitó Thunar; el explorador de archivos es AidyCExplorer."
+      else
+        echo "Aviso: no se pudo quitar Thunar." >&2
+      fi
+    fi
+  fi
+  # En una sesión abierta, que las USB se monten sin tener que volver a entrar.
+  if [[ -n "${WAYLAND_DISPLAY:-}" && -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+    setsid -f /usr/local/bin/aidycos-archivos >/dev/null 2>&1 </dev/null || true
+  fi
+}
+retirar_thunar
 python3 "${ROOT}/scripts/seed-desktop-defaults.py" || true
 
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"

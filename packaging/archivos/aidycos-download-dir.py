@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Keep browser downloads on one XDG folder and poke Thunar after finalize.
+"""Keep browser downloads on one XDG folder and refresh it after finalize.
 
 Browsers write ``*.crdownload`` / ``*.part`` then rename to the final name.
-Thunar's folder monitor sometimes misses that rename on Hyprland sessions, so
+Folder monitors sometimes miss that rename on Hyprland sessions, so
 the file looks "gone" until something else refreshes the view. Watching the
 download dir and briefly creating a hidden marker forces a listing refresh.
 
 Also collapses the common ``Downloads`` vs ``Descargas`` split when safe, so
-Chrome/Firefox and Thunar bookmarks point at the same place.
+Chrome/Firefox and the GTK bookmarks point at the same place.
 """
 
 from __future__ import annotations
@@ -257,7 +257,7 @@ def watch_download_dir(download_dir: Path | None = None) -> int:
         if not interesting:
             return
         # Only act on browser partials; a poke after *.crdownload/*.part settles
-        # makes Thunar re-list so the final name shows up.
+        # makes the explorer re-list so the final name shows up.
         if _is_partial_name(name) or _is_partial_name(other_name):
             schedule_poke(name or other_name or "*")
 
@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     ensure_p = sub.add_parser("ensure", help="Unify Descargas/Downloads and seed bookmarks")
     ensure_p.add_argument("--print-path", action="store_true", help="Print canonical path")
 
-    watch_p = sub.add_parser("watch", help="Watch download dir and refresh Thunar listings")
+    watch_p = sub.add_parser("watch", help="Watch download dir and refresh its listing")
     watch_p.add_argument(
         "--dir",
         type=Path,

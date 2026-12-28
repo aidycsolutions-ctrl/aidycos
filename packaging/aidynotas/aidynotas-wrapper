@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+if [ -d /opt/aidyc/aidynotas ]; then
+  ROOT=/opt/aidyc/aidynotas
+elif [ -d "${HOME}/.local/share/aidynotas" ]; then
+  ROOT="${HOME}/.local/share/aidynotas"
+else
+  echo "Bloc de notas no está instalado." >&2
+  exit 1
+fi
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+# No importar .py sueltos de la carpeta desde la que se abre (Python 3.11+).
+export PYTHONSAFEPATH=1
+exec python3 -m aidynotas "$@"

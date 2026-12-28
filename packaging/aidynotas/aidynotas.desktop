@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Bloc de notas
+GenericName=Editor de texto
+Comment=Leer y escribir archivos de texto
+Exec=aidynotas %F
+TryExec=aidynotas
+Icon=aidynotas
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/x-log;text/x-readme;
+StartupNotify=true
+Keywords=bloc;notas;texto;txt;editor;lector;notepad;aidynotas;
+StartupWMClass=aidynotas

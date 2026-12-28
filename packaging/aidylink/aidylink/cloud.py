@@ -216,6 +216,11 @@ class AidyChatBridge:
                 data = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:200]
+            if "File type not allowed" in detail:
+                extension = path.suffix.lower() or "sin extensión"
+                raise RuntimeError(
+                    f"el servidor de AidyChat no acepta archivos {extension}"
+                ) from exc
             raise RuntimeError(f"AidyChat HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"AidyChat network: {exc.reason}") from exc

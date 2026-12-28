@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import fcntl
 import json
 import logging
 import os
 import re
 import signal
+import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from .cloud import AidyChatBridge
 from .config import LinkConfig, load_config, save_config
@@ -33,6 +35,7 @@ from .thumbs import thumbnail
 from .router import MessageRouter
 
 LOGGER = logging.getLogger(__name__)
+EXIT_NO_CONFIG = 78
 
 # Incoming AidyChat calls while the window is closed. A call rings ~45 s and
 # each request to PythonAnywhere takes ~0.5 s, so 3 s is responsive enough.
@@ -514,6 +517,7 @@ class AidylinkDaemon:
             self._handle_control,
             path=str(sock),
         )
+        self._owns_socket = True
         os.chmod(sock, 0o600)
         try:
             (runtime_dir() / "aidylink.pid").write_text(
@@ -583,16 +587,13 @@ class AidylinkDaemon:
         await self.mobile.stop()
         await self.lan.stop()
         await self.discovery.stop()
+        if not getattr(self, "_owns_socket", False):
+            return
+        self._owns_socket = False
         sock = control_socket_path()
         if sock.exists():
             try:
                 sock.unlink()
-            except OSError:
-                pass
-        pid_path = runtime_dir() / "aidylink.pid"
-        if pid_path.exists():
-            try:
-                pid_path.unlink()
             except OSError:
                 pass
         pid_path = runtime_dir() / "aidylink.pid"
@@ -827,12 +828,40 @@ class AidylinkDaemon:
         return out
 
 
+def _claim_daemon() -> IO[str] | None:
+    """Lock held for the daemon's whole life, or None if another one is running.
+
+    A second daemon used to unlink the first one's control socket, fail on the
+    busy ports and exit, leaving the window with nobody to talk to.
+    """
+    lock = (runtime_dir() / "aidylink.lock").open("w", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return None
+    try:
+        # Daemons from before the lock existed.
+        alive = bool(control_request({"cmd": "ping"}, timeout=1.0).get("ok"))
+    except (OSError, RuntimeError, ValueError):
+        alive = False
+    if alive:
+        lock.close()
+        return None
+    return lock
+
+
 async def run_daemon(cfg: LinkConfig | None = None) -> None:
     config = cfg or load_config()
     if config is None:
-        raise SystemExit(
-            "Sin configuración. Ejecuta: aidylink init --name NOMBRE --team EQUIPO"
+        print(
+            "Sin configuración. Abre AidyChat o ejecuta: "
+            "aidylink init --name NOMBRE --team EQUIPO",
+            file=sys.stderr,
         )
+        # aidylink.service does not retry on this status: the window starts the
+        # service once the computer has a name.
+        raise SystemExit(EXIT_NO_CONFIG)
     if not config.team_secret:
         raise SystemExit("Falta team_secret en la configuración")
 
@@ -840,6 +869,10 @@ async def run_daemon(cfg: LinkConfig | None = None) -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    lock = _claim_daemon()
+    if lock is None:
+        LOGGER.info("AidyLink ya está corriendo; este proceso termina")
+        return
     daemon = AidylinkDaemon(config)
     try:
         await daemon.start()

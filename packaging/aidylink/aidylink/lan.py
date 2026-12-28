@@ -10,11 +10,28 @@ from typing import Any, Awaitable, Callable
 from . import PROTOCOL
 from .config import LinkConfig
 from .crypto import sign_payload, verify_payload
-from .messages import LinkMessage
+from .messages import MAX_ATTACHMENT_BYTES, LinkMessage
 
 LOGGER = logging.getLogger(__name__)
 
+# One envelope is one JSON line with the attachment in base64. asyncio's default
+# line limit is 64 KiB, which dropped every bigger file.
+MAX_LINE_BYTES = MAX_ATTACHMENT_BYTES * 4 // 3 + 256 * 1024
+
 PairAskHandler = Callable[[dict[str, Any], str], Awaitable[dict[str, Any]]]
+
+
+def _check_ack(ack: bytes) -> None:
+    """Raise unless the peer accepted the message."""
+    if not ack:
+        raise RuntimeError("el otro equipo cerró la conexión sin recibir el mensaje")
+    try:
+        reply = json.loads(ack.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        reply = None
+    if not isinstance(reply, dict) or not reply.get("ok"):
+        reason = reply.get("error") if isinstance(reply, dict) else ""
+        raise RuntimeError(f"el otro equipo rechazó el mensaje: {reason or 'respuesta inválida'}")
 
 
 class LanTransport:
@@ -41,6 +58,7 @@ class LanTransport:
             self._handle_client,
             host="0.0.0.0",
             port=self.cfg.message_port,
+            limit=MAX_LINE_BYTES,
         )
         LOGGER.info("lan messages listening on tcp/%s", self.cfg.message_port)
 
@@ -67,10 +85,11 @@ class LanTransport:
             await writer.drain()
             try:
                 ack = await asyncio.wait_for(reader.readline(), timeout=ack_timeout)
-                if ack and b'"ok"' not in ack:
-                    LOGGER.debug("unexpected lan ack: %s", ack[:80])
             except asyncio.TimeoutError:
-                pass
+                if message.media_b64:
+                    raise RuntimeError("el otro equipo no confirmó el archivo") from None
+                return
+            _check_ack(ack)
         finally:
             writer.close()
             try:

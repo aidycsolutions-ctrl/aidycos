@@ -29,20 +29,20 @@ class ModuleTests(unittest.TestCase):
         self.assertIn("nemo", plan.packages)
 
     def test_desktop_module_includes_usb_mount_stack(self):
-        # --no-install-recommends would otherwise skip Thunar's USB Recommends.
+        # --no-install-recommends would otherwise skip the USB stack.
         modules = load_modules()
         plan = build_plan(["aidyc-desktop"], modules, Distribution("debian", "13"), "apt")
         for pkg in (
             "udisks2",
             "gvfs",
             "gvfs-fuse",
-            "thunar-volman",
             "xdg-user-dirs",
             "usbutils",
             "librsvg2-common",
             "python3-gi-cairo",
         ):
             self.assertIn(pkg, plan.packages)
+        self.assertFalse([pkg for pkg in plan.packages if "thunar" in pkg])
 
     def test_unknown_module_fails(self):
         with self.assertRaisesRegex(ModuleError, "desconocido"):
