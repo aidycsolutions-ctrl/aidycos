@@ -32,6 +32,7 @@ from .messages import MAX_ATTACHMENT_BYTES, LinkMessage
 from .mobile_clipboard import MAX_CHARS, ClipboardBridge
 from .mobile_security import DeviceStore, PinGuard, load_tls, make_proof, match_proof
 from .netutil import detect_lan_ip
+from .thumbs import thumbnail
 
 LOGGER = logging.getLogger(__name__)
 
@@ -733,17 +734,42 @@ class MobileGateway:
         for node_id in dead:
             self._sessions.pop(node_id, None)
 
+    def can_reach(self, node_id: str) -> bool:
+        return node_id in self._sessions or self._is_remembered(node_id)
+
+    def _is_remembered(self, node_id: str) -> bool:
+        return bool(self.devices) and any(
+            item.get("node_id") == node_id for item in self.devices.public_list()
+        )
+
+    def queue_for(self, node_id: str, message: LinkMessage) -> bool:
+        """Leave a message for a remembered phone; it gets the history on return."""
+        if not self._is_remembered(node_id):
+            return False
+        self.remember(message)
+        return True
+
+    def _history_for(self, node_id: str) -> list[dict[str, Any]]:
+        """Recent chat, without what the PC sent privately to another phone."""
+        return [
+            item
+            for item in self._history
+            if item.get("from_id") != self.cfg.node_id
+            or not str(item.get("to_id") or "").startswith("mobile:")
+            or item.get("to_id") == node_id
+        ][-80:]
+
     async def deliver_to(self, node_id: str, message: LinkMessage) -> bool:
         session = self._sessions.get(node_id)
         if session is None:
             return False
         data = self._public_message(message)
-        self.remember(data)
         try:
             await self._ws_send_text(
                 session.writer,
                 json.dumps({"type": "message", "message": data}, ensure_ascii=False),
             )
+            self.remember(data)
             return True
         except Exception:
             self._sessions.pop(node_id, None)
@@ -790,7 +816,8 @@ class MobileGateway:
                         "ok": False, "error": "Este teléfono ya no está emparejado",
                     })
                 elif method == "GET" and path.startswith("/media/"):
-                    await self._serve_media(writer, path[len("/media/") :])
+                    small = "mini=1" in parsed.query.split("&")
+                    await self._serve_media(writer, path[len("/media/") :], small=small)
                 elif method == "POST" and path == "/api/archivo":
                     await self._http_file(reader, writer, headers, ident)
                 else:
@@ -990,7 +1017,9 @@ class MobileGateway:
             content_type="application/json",
         )
 
-    async def _serve_media(self, writer: asyncio.StreamWriter, msg_id: str) -> None:
+    async def _serve_media(
+        self, writer: asyncio.StreamWriter, msg_id: str, *, small: bool = False
+    ) -> None:
         from urllib.parse import unquote
 
         key = unquote(msg_id or "").strip()
@@ -998,6 +1027,11 @@ class MobileGateway:
         if path is None or not path.is_file():
             await self._http_response(writer, 404, b"media not found")
             return
+        if small:
+            path = await asyncio.to_thread(thumbnail, path)
+            if path is None:
+                await self._http_response(writer, 404, b"no thumbnail")
+                return
         import mimetypes
         from urllib.parse import quote
 
@@ -1249,7 +1283,9 @@ class MobileGateway:
                                 "peers": peers,
                                 # The launcher closes its channel when hidden and
                                 # drops repeats by id, so it catches up here.
-                                "history": self._history[-80:] if secure or not resume else [],
+                                "history": self._history_for(ident.node_id)
+                                if secure or not resume
+                                else [],
                                 **({"proof": pc_proof} if pc_proof else {}),
                             },
                             ensure_ascii=False,

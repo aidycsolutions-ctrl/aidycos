@@ -36,6 +36,7 @@ def notify(
     kind: str = "message",
     target: str = "",
     reply_chat_id: int | None = None,
+    image: str = "",
 ) -> None:
     """Show a desktop notification with throttling.
 
@@ -80,6 +81,7 @@ def notify(
         action_label="Abrir AidyChat",
         target=target,
         reply_chat_id=reply_chat_id,
+        **({"image": image} if image else {}),
     )
     if printed_id:
         with _LOCK:
@@ -499,6 +501,7 @@ def _notify_send(
     action_label: str = "Abrir",
     target: str = "",
     reply_chat_id: int | None = None,
+    image: str = "",
 ) -> int:
     binary = shutil.which("notify-send")
     if not binary:
@@ -514,6 +517,8 @@ def _notify_send(
         "-h",
         "string:desktop-entry:aidychat",
     ]
+    if image:
+        cmd.extend(["-h", f"string:image-path:{image}"])
     if replace_id:
         cmd.extend(["-r", str(replace_id)])
     # -A implies --wait. Click runs raise_or_open_ui (focus existing first).

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
+from . import thumbs
 from .config import default_team_secret, init_config, load_config, save_config
 from .daemon import control_request
 from .messages import MAX_ATTACHMENT_BYTES
@@ -24,6 +26,8 @@ from .native_auth import start_google_login
 from .branding import apply_aidychat_branding
 from .paths import control_socket_path
 
+
+_THUMB_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="aidychat-thumb")
 
 CHAT_CSS = b"""
 window.aidychat-lan {
@@ -949,7 +953,10 @@ class AidylinkWindow(Gtk.Window):
             text = str(msg.get("text") or "").strip()
             if not text:
                 filename = str(msg.get("filename") or "")
-                text = f"📎 {filename}" if filename else "📎 Archivo"
+                if thumbs.is_image(str(msg.get("kind") or ""), str(msg.get("mime") or ""), filename):
+                    text = "🖼 Imagen"
+                else:
+                    text = f"📎 {filename}" if filename else "📎 Archivo"
             previews[peer_id] = text
         if previews != self._previews:
             self._previews = previews
@@ -1046,44 +1053,26 @@ class AidylinkWindow(Gtk.Window):
         text = str(msg.get("text") or "")
         media_path = str(msg.get("media_path") or "")
         filename = str(msg.get("filename") or "")
-        if not kind or kind == "text":
-            mime = str(msg.get("mime") or "")
-            if mime.startswith("image/") or (media_path and filename.lower().endswith(
-                (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
-            )):
-                kind = "image"
-            elif media_path or filename:
-                kind = "file"
+        if thumbs.is_image(kind, str(msg.get("mime") or ""), filename):
+            kind = "image"
+        elif not kind or kind == "text":
+            kind = "file" if media_path or filename else "text"
 
         if kind == "image" and media_path and Path(media_path).is_file():
-            try:
-                from gi.repository import GdkPixbuf
-
-                original = GdkPixbuf.Pixbuf.new_from_file(media_path)
-                # Tiny test / corrupt thumbnails look like pink blocks when
-                # stretched; show a file chip instead.
-                if original.get_width() < 8 or original.get_height() < 8:
-                    raise ValueError("thumbnail too small")
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(media_path, 240, 240, True)
-                image = Gtk.Image.new_from_pixbuf(pb)
-                hit = Gtk.EventBox()
-                hit.set_visible_window(False)
-                hit.set_halign(Gtk.Align.START)
-                hit.set_tooltip_text("Clic para abrir")
-                hit.add(image)
-                hit.connect(
-                    "button-press-event",
-                    lambda _w, event, p=media_path: (
-                        self._open_path(p) or True
-                        if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 1
-                        else False
-                    ),
-                )
-                bubble_box.pack_start(hit, False, False, 0)
-            except Exception:
-                btn = Gtk.Button(label=f"🖼 {filename or 'Imagen'}")
-                btn.connect("clicked", lambda *_a, p=media_path: self._open_path(p))
-                bubble_box.pack_start(btn, False, False, 0)
+            hit = Gtk.EventBox()
+            hit.set_visible_window(False)
+            hit.set_halign(Gtk.Align.START)
+            hit.set_tooltip_text("Clic para abrir")
+            hit.connect(
+                "button-press-event",
+                lambda _w, event, p=media_path: (
+                    self._open_path(p) or True
+                    if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 1
+                    else False
+                ),
+            )
+            self._put_thumbnail(hit, Path(media_path), filename)
+            bubble_box.pack_start(hit, False, False, 0)
             actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             open_btn = Gtk.Button(label="Abrir")
             save_btn = Gtk.Button(label="Guardar…")
@@ -1244,6 +1233,50 @@ class AidylinkWindow(Gtk.Window):
         else:
             self._append_notice(f"⚠ No se pudo reenviar: {resp.get('detail') or 'error'}")
 
+    def _put_thumbnail(self, holder: Gtk.EventBox, path: Path, filename: str) -> None:
+        """Show the saved thumbnail; the first time it is made off the UI thread."""
+
+        def show(small: Path | None) -> bool:
+            for child in holder.get_children():
+                holder.remove(child)
+            try:
+                from gi.repository import GdkPixbuf
+
+                if small is None:
+                    raise ValueError("no thumbnail")
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(small))
+                # Tiny or corrupt images look like coloured blocks: name them instead.
+                if pixbuf.get_width() < 8 or pixbuf.get_height() < 8:
+                    raise ValueError("thumbnail too small")
+                scale = min(1.0, 240 / max(pixbuf.get_width(), pixbuf.get_height()))
+                if scale < 1:
+                    pixbuf = pixbuf.scale_simple(
+                        max(1, round(pixbuf.get_width() * scale)),
+                        max(1, round(pixbuf.get_height() * scale)),
+                        GdkPixbuf.InterpType.BILINEAR,
+                    )
+                holder.add(Gtk.Image.new_from_pixbuf(pixbuf))
+            except Exception:
+                holder.add(Gtk.Label(label=f"🖼 {filename or 'Imagen'}", xalign=0))
+            holder.show_all()
+            return GLib.SOURCE_REMOVE
+
+        ready = thumbs.cached(path)
+        if ready is not None:
+            show(ready)
+            return
+        holder.add(Gtk.Label(label="Cargando imagen…", xalign=0))
+
+        def arrive(small: Path | None) -> bool:
+            adj = self.message_scroll.get_vadjustment()
+            at_end = adj.get_value() + adj.get_page_size() >= adj.get_upper() - 60
+            show(small)
+            if at_end:  # the picture made the bubble taller
+                GLib.idle_add(self._scroll_chat_end)
+            return GLib.SOURCE_REMOVE
+
+        _THUMB_POOL.submit(lambda: GLib.idle_add(arrive, thumbs.thumbnail(path)))
+
     def save_attachment(self, msg: dict[str, Any]) -> None:
         media_path = str(msg.get("media_path") or "")
         if not media_path or not Path(media_path).is_file():
@@ -1387,6 +1420,8 @@ class AidylinkWindow(Gtk.Window):
         if resp.get("ok"):
             self.msg_entry.set_text("")
             self.refresh_inbox()
+            if resp.get("route") == "pending":
+                self._append_notice(str(resp.get("detail") or ""))
         else:
             self._append_notice(
                 f"⚠ No se pudo enviar el archivo: {resp.get('detail') or 'revisa la conexión'}"
@@ -2086,9 +2121,12 @@ class AidylinkWindow(Gtk.Window):
             self.refresh_inbox()
             self._rebuild_contacts = True
             self.refresh_peers(silent=True)
+            if resp.get("route") == "pending":
+                self._append_notice(str(resp.get("detail") or ""))
         else:
+            detail = resp.get("detail") if str(payload["to"]).startswith("mobile:") else ""
             self._append_notice(
-                "⚠ No se pudo enviar. Revisa que el otro computador siga conectado."
+                f"⚠ No se pudo enviar. {detail or 'Revisa que el otro computador siga conectado.'}"
             )
 
 

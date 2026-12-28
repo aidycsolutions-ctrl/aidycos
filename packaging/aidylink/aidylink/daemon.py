@@ -29,6 +29,7 @@ from .notify import (
 )
 from .pairing import PairingService
 from .paths import config_path, control_socket_path, data_dir, downloads_dir, runtime_dir
+from .thumbs import thumbnail
 from .router import MessageRouter
 
 LOGGER = logging.getLogger(__name__)
@@ -322,8 +323,13 @@ class AidylinkDaemon:
         )
         self._persist(message)
         await self.mobile.broadcast_message(message)
+        photo = message.kind == "image"
+        preview = await asyncio.to_thread(thumbnail, path) if photo else None
         await asyncio.to_thread(
-            notify, f"Archivo de {from_name}", f"{path.name} está en Descargas/Del móvil"
+            notify,
+            f"{'Imagen' if photo else 'Archivo'} de {from_name}",
+            f"{path.name} está en Descargas/Del móvil",
+            image=str(preview or ""),
         )
         return {}
 
@@ -418,6 +424,47 @@ class AidylinkDaemon:
             "message": message.as_dict(),
         }
 
+    async def _send_to_mobile(self, target: str, text: str, file_path: str) -> dict[str, Any]:
+        def failed(detail: str) -> dict[str, Any]:
+            return {"ok": False, "route": "failed", "detail": detail, "message": None}
+
+        if not self.mobile.can_reach(target):
+            return failed("El móvil está desconectado. Vuelve a abrir el chat en el teléfono.")
+        try:
+            if file_path:
+                message = LinkMessage.from_file(
+                    Path(file_path),
+                    from_id=self.cfg.node_id,
+                    from_name=self.cfg.display_name,
+                    to_id=target,
+                    team_id=self.cfg.team_id,
+                    caption=text,
+                )
+            elif text.strip():
+                message = LinkMessage.create(
+                    from_id=self.cfg.node_id,
+                    from_name=self.cfg.display_name,
+                    to_id=target,
+                    text=text.strip(),
+                    team_id=self.cfg.team_id,
+                    via="lan",
+                )
+            else:
+                return failed("mensaje vacío")
+        except (OSError, ValueError) as exc:
+            return failed(str(exc))
+        # Phones download attachments from the saved copy, so it must exist first.
+        self._materialize_media(message)
+        route = "mobile"
+        detail = target
+        if not await self.mobile.deliver_to(target, message):
+            if not self.mobile.queue_for(target, message):
+                return failed("El móvil se desconectó. Vuelve a abrir el chat en el teléfono.")
+            route = "pending"
+            detail = "El móvil está desconectado: le llegará cuando abra AidyC."
+        self._persist(message)
+        return {"ok": True, "route": route, "detail": detail, "message": message.as_dict()}
+
     def _safe_name(self, name: str) -> str:
         cleaned = re.sub(r"[^\w.\-()+ ]+", "_", (name or "archivo").strip()) or "archivo"
         return cleaned[:120]
@@ -478,6 +525,9 @@ class AidylinkDaemon:
         await self.discovery.start()
         await self.lan.start()
         try:
+            # Phones only keep the chat in memory: after a restart they get it from here.
+            for item in self._read_inbox(80):
+                self.mobile.remember(item)
             await self.mobile.start()
         except OSError as exc:
             LOGGER.warning("mobile gateway no arrancó (%s); el chat de PC sigue OK", exc)
@@ -696,25 +746,10 @@ class AidylinkDaemon:
             port = req.get("port")
             file_path = str(req.get("file") or "").strip()
 
-            # PC → phone connected to this host.
-            if target.startswith("mobile:") and not file_path and not host:
-                message = LinkMessage.create(
-                    from_id=self.cfg.node_id,
-                    from_name=self.cfg.display_name,
-                    to_id=target,
-                    text=text,
-                    team_id=self.cfg.team_id,
-                    via="lan",
-                )
-                ok = await self.mobile.deliver_to(target, message)
-                if ok:
-                    self._persist(message)
-                return {
-                    "ok": ok,
-                    "route": "mobile" if ok else "failed",
-                    "detail": target if ok else "móvil desconectado",
-                    "message": message.as_dict() if ok else None,
-                }
+            # PC → phone. The UI sends the peer's host ("mobile"), which is only a
+            # label: phones are reached through the gateway, never as a LAN host.
+            if target.startswith("mobile:"):
+                return await self._send_to_mobile(target, text, file_path)
 
             if file_path and host:
                 # Prefer explicit LAN host from the UI selection (more reliable).

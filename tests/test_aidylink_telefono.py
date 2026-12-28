@@ -21,7 +21,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging" / "aidylink"))
 
-from aidylink import mobile_clipboard, mobile_gateway  # noqa: E402
+from aidylink import mobile_clipboard, mobile_gateway, thumbs  # noqa: E402
 from aidylink.mobile_gateway import MobileGateway, free_name  # noqa: E402
 from aidylink.mobile_security import (  # noqa: E402
     DEVICE_TTL_S, DeviceStore, PinGuard, make_proof, match_proof,
@@ -157,6 +157,31 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         again.send(type="hello", token=ok["token"], name="Redmi")
         back = await again.recv()
         self.assertEqual((back["type"], back["self_id"]), ("hello_ok", ok["self_id"]))
+
+    async def test_miniatura_para_el_telefono(self):
+        phone = await Phone.open(self.gw.tls_port)
+        token = (await phone.pair())["token"]
+        photo, small = self.dir / "foto.jpg", self.dir / "mini.img"
+        photo.write_bytes(b"grande")
+        small.write_bytes(b"mini")
+        self.gw._media_index["m1"] = photo
+
+        async def get(path, auth=token):
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+            r, w = await asyncio.open_connection("127.0.0.1", self.gw.tls_port, ssl=ctx)
+            w.write(f"GET {path} HTTP/1.1\r\nAuthorization: Bearer {auth}\r\n\r\n".encode())
+            head, _, body = (await asyncio.wait_for(r.read(), 5)).partition(b"\r\n\r\n")
+            w.close()
+            return int(head.split()[1]), body
+
+        with mock.patch.object(mobile_gateway, "thumbnail", return_value=small) as make:
+            self.assertEqual(await get("/media/m1"), (200, b"grande"))
+            make.assert_not_called()
+            self.assertEqual(await get("/media/m1?mini=1"), (200, b"mini"))
+            self.assertEqual((await get("/media/m1?mini=1", "otro"))[0], 401)
+            make.return_value = None
+            self.assertEqual((await get("/media/m1?mini=1"))[0], 404)
 
     async def test_el_token_no_vale_sin_cifrar(self):
         phone = await Phone.open(self.gw.tls_port)
@@ -317,6 +342,70 @@ class WlClipboardTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(bridge.stop(), 3)
 
 
+class MiniaturasTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        env = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.dir / "cache")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _photo(self, name="foto.jpg", size=(1600, 1200), turn=0):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("hace falta Pillow para crear la foto")
+        path, exif = self.dir / name, Image.Exif()
+        if turn:
+            exif[0x0112] = turn
+        Image.new("RGB", size, "navy").save(path, exif=exif)
+        return path
+
+    def _size(self, path):
+        from PIL import Image
+
+        with Image.open(path) as image:
+            return image.size
+
+    def test_reducida_girada_y_guardada(self):
+        photo = self._photo(turn=6)  # el móvil la guarda tumbada con una marca de giro
+        self.assertIsNone(thumbs.cached(photo))
+        small = thumbs.thumbnail(photo)
+        self.assertEqual(self._size(small), (360, 480))
+        self.assertEqual(thumbs.cached(photo), small)
+        self.assertEqual(list(small.parent.glob(".*")), [])
+
+    def test_sin_pillow(self):
+        try:
+            import gi
+
+            gi.require_version("GdkPixbuf", "2.0")
+        except (ImportError, ValueError):
+            self.skipTest("sin GdkPixbuf")
+        photo = self._photo(turn=6)
+        with mock.patch.object(thumbs, "_with_pillow", side_effect=ImportError):
+            self.assertEqual(self._size(thumbs.thumbnail(photo)), (360, 480))
+
+    def test_lo_que_no_es_imagen(self):
+        fake = self.dir / "rota.jpg"
+        fake.write_bytes(b"no soy una foto")
+        self.assertIsNone(thumbs.thumbnail(fake))
+        self.assertIsNone(thumbs.thumbnail(self.dir / "no-existe.png"))
+        self.assertTrue(thumbs.is_image("file", "", "a.JPG"))
+        self.assertTrue(thumbs.is_image("image"))
+        self.assertFalse(thumbs.is_image("file", "application/pdf", "a.pdf"))
+        self.assertFalse(thumbs.is_image("text"))
+
+    def test_aviso_con_imagen(self):
+        from aidylink import notify
+
+        with mock.patch.object(notify.shutil, "which", return_value="notify-send"), \
+                mock.patch.object(notify.subprocess, "check_output", return_value=b"7") as run:
+            notify._notify_send("a", "b", urgency="normal", image="/x/mini.img")
+        self.assertIn("string:image-path:/x/mini.img", run.call_args[0][0])
+
+
 class DaemonTest(unittest.IsolatedAsyncioTestCase):
     async def test_el_archivo_queda_en_el_chat_y_avisa(self):
         from aidylink import daemon
@@ -338,6 +427,63 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((last["kind"], last["media_path"]), ("image", str(photo)))
                 self.assertEqual(await d._dispatch({"cmd": "phones"}), {"ok": True, "phones": []})
                 self.assertFalse((await d._dispatch({"cmd": "phone_forget", "node_id": "x"}))["ok"])
+
+    async def test_el_pc_escribe_al_telefono(self):
+        from aidylink import daemon
+        from aidylink.config import LinkConfig
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: tmp for k in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR")}
+            with mock.patch.dict(os.environ, env):
+                d = daemon.AidylinkDaemon(
+                    LinkConfig(node_id="pc", display_name="PC", team_id="t", team_secret="s")
+                )
+                gw = d.mobile
+                gw.port, gw.tls_port = _free_port(), _free_port()
+                gw.clipboard = FakeClipboard()
+                gw._pair_codes = lambda: ["123456"]
+                await gw.start()
+                try:
+                    phone = await Phone.open(gw.tls_port)
+                    ok = await phone.pair()
+                    peer = gw.list_sessions()[0]
+                    # Lo mismo que manda la ventana, con host y puerto del contacto.
+                    base = {"cmd": "send", "to": peer["node_id"],
+                            "host": peer["host"], "port": peer["message_port"] or ""}
+
+                    sent = await d._dispatch({**base, "text": "genial"})
+                    self.assertEqual((sent["ok"], sent["route"]), (True, "mobile"))
+                    self.assertEqual((await phone.recv("message"))["message"]["text"], "genial")
+
+                    photo = Path(tmp) / "foto.png"
+                    photo.write_bytes(b"png")
+                    sent = await d._dispatch({**base, "text": "", "file": str(photo)})
+                    self.assertTrue(sent["ok"])
+                    photo.unlink()  # la ventana borra las capturas pegadas
+                    got = (await phone.recv("message"))["message"]
+                    self.assertEqual(got["kind"], "image")
+                    self.assertEqual(gw._media_index[got["msg_id"]].read_bytes(), b"png")
+
+                    other = await Phone.open(gw.tls_port)
+                    other_ok = await other.pair(name="Otro")
+                    self.assertEqual(other_ok["history"], [])
+
+                    phone.w.close()
+                    for _ in range(50):
+                        await asyncio.sleep(0.02)
+                        if ok["self_id"] not in gw._sessions:
+                            break
+                    sent = await d._dispatch({**base, "text": "luego"})
+                    self.assertEqual((sent["ok"], sent["route"]), (True, "pending"))
+                    back = await Phone.open(gw.tls_port)
+                    back.send(type="hello", token=ok["token"], name="Redmi")
+                    self.assertEqual((await back.recv())["history"][-1]["text"], "luego")
+
+                    lost = await d._dispatch({**base, "to": "mobile:nadie", "text": "x"})
+                    self.assertFalse(lost["ok"])
+                    self.assertEqual(len(d._read_inbox(10)), 3)
+                finally:
+                    await asyncio.wait_for(gw.stop(), 5)
 
 
 VECTOR = "53eaf154ef753cf9164275456c7772f3753bca3a15284fd2b72b92edeb658264"
