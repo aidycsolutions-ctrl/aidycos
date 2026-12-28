@@ -118,6 +118,20 @@ class AidycOpenTests(unittest.TestCase):
             ventanas.on_open_window(window["address"])
         return sent
 
+    def test_tk_menus_are_left_next_to_the_pointer(self) -> None:
+        for class_name in ("Menu", "ComboboxPopdown"):
+            with (
+                self.subTest(class_name),
+                mock.patch.object(ventanas, "_executable", return_value="/opt/aidyc/AidyC/AidyC"),
+                mock.patch.object(ventanas, "find_window", return_value=_window("0xa", class_name, title="!menu5")),
+                mock.patch.object(ventanas, "dispatch") as dispatch,
+                mock.patch.object(ventanas, "center_aidyc_window") as center,
+                mock.patch.object(ventanas, "sync_titlebars"),
+            ):
+                ventanas.on_open_window("0xa")
+                dispatch.assert_not_called()
+                center.assert_not_called()
+
     def test_aidyc_opened_on_a_desktop_moves_into_its_space(self) -> None:
         sent = self._open(_window("0xw", "aidyc", "2"))
         self.assertEqual(sent, ["movetoworkspace special:aidyc,address:0xw"])
