@@ -389,11 +389,17 @@ def fills_work_area(geom: Rect | list[int], area: Rect, bar: int) -> bool:
 # ---------------------------------------------------------------- windows
 
 
+# Tk drop-down menus are XWayland windows of their own, already placed next to
+# the pointer. Centering them (as AidyC dialogs) breaks picking an option.
+_TK_POPUP_CLASSES = frozenset({"Menu", "ComboboxPopdown"})
+
+
 def is_managed(window: dict[str, Any]) -> bool:
     return (
         bool(window.get("address"))
         and window.get("mapped", True)
         and not window.get("hidden", False)
+        and window.get("class") not in _TK_POPUP_CLASSES
         and window.get("class") != SHELL_CLASS
         and not str(window.get("title", "")).startswith("Jugoo ")
     )
