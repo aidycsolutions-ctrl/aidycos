@@ -32,6 +32,9 @@ aidylink phones               # teléfonos con acceso
 aidylink phones --forget ID   # quitarle el acceso a uno
 ```
 
+Las imágenes del chat se ven en miniatura en el PC, en el aviso y en el teléfono
+(`/media/<id>?mini=1`). Se hacen una vez (`thumbs.py`) y quedan en `~/.cache/aidylink/thumbs`.
+
 El portapapeles solo se vigila con un teléfono conectado que lo haya activado, y no
 comparte lo que un gestor de contraseñas marque como secreto. Necesita `wl-clipboard`.
 
