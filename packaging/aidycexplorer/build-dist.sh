@@ -63,7 +63,7 @@ Priority: optional
 Architecture: all
 Installed-Size: ${installed_kb}
 Depends: python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0
-Recommends: gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-gtk3, gstreamer1.0-plugins-good, adwaita-icon-theme
+Recommends: gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-gtk3, gstreamer1.0-plugins-good, libarchive-tools, 7zip | p7zip-full, adwaita-icon-theme
 Suggests: gstreamer1.0-libav
 Maintainer: AidyC Solutions <noreply@github.com>
 Description: Explorador de archivos ligero y moderno (GTK 3)

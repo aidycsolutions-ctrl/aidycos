@@ -9,6 +9,7 @@ from __future__ import annotations
 import mimetypes
 import os
 import shutil
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
@@ -55,6 +56,15 @@ _ICON_BY_SUFFIX = {
     ".tar": "package-x-generic",
     ".gz": "package-x-generic",
     ".7z": "package-x-generic",
+    ".rar": "package-x-generic",
+    ".tgz": "package-x-generic",
+    ".bz2": "package-x-generic",
+    ".tbz2": "package-x-generic",
+    ".tbz": "package-x-generic",
+    ".xz": "package-x-generic",
+    ".txz": "package-x-generic",
+    ".zst": "package-x-generic",
+    ".tzst": "package-x-generic",
     ".deb": "package-x-generic",
     ".txt": "text-x-generic",
     ".md": "text-x-generic",
@@ -205,6 +215,11 @@ _KIND_BY_SUFFIX = {
     ".tgz": "Archivo comprimido",
     ".xz": "Archivo comprimido",
     ".bz2": "Archivo comprimido",
+    ".tbz2": "Archivo comprimido",
+    ".tbz": "Archivo comprimido",
+    ".txz": "Archivo comprimido",
+    ".zst": "Archivo comprimido",
+    ".tzst": "Archivo comprimido",
     ".7z": "Archivo comprimido",
     ".rar": "Archivo comprimido",
     ".deb": "Paquete",
@@ -357,6 +372,17 @@ def _entry_for(child: Path, *, hidden: bool, trash_name: str = "", origin: str =
         trash_name=trash_name,
         origin=origin,
     )
+
+
+def _fold(text: str) -> str:
+    """Ignore case and accents, but keep ñ apart from n."""
+    decomposed = unicodedata.normalize("NFD", text.casefold())
+    kept = "".join(char for char in decomposed if not unicodedata.combining(char) or char == "\u0303")
+    return unicodedata.normalize("NFC", kept)
+
+
+def starts_with(name: str, prefix: str) -> bool:
+    return _fold(name).startswith(_fold(prefix))
 
 
 def split_name(name: str) -> tuple[str, str]:

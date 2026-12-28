@@ -19,8 +19,10 @@ from .animation_ui import AnimatorWindow, surface_from_pixbuf_fast
 from .animation_ui import _install_css as _install_animation_css
 from .branding import apply_branding, load_logo_pixbuf
 from .canvas import PALETTE, TEXT_FONT_CSS, CanvasModel, PaintColor, Tool, render_guide_preview
+from .crop import HANDLES, RATIOS, CropBox
 from .guide import GUIDE_TEMPLATES, GuideTemplate
 from .icons import draw_tool_icon
+from .loader import WRITABLE_SUFFIXES, load_pixbuf
 
 # Categorized emoji picker (Noto Color Emoji / fontconfig fallback).
 EMOJI_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -119,7 +121,7 @@ TOOL_META: dict[Tool, tuple[str, str]] = {
     Tool.ARROW: ("Flecha", "Flecha"),
 }
 
-ZOOM_MIN = 0.25
+ZOOM_MIN = 0.05
 ZOOM_MAX = 8.0
 ZOOM_STEP = 1.25
 CANVAS_PAD = 18
@@ -359,7 +361,7 @@ def _pixbuf_from_surface(surface: cairo.ImageSurface) -> GdkPixbuf.Pixbuf:
 
 
 class PaintWindow(Gtk.Window):
-    def __init__(self, open_path: str | None = None) -> None:
+    def __init__(self, open_path: str | None = None, *, crop: bool = False) -> None:
         super().__init__(title="AidyPaint")
         self.set_default_size(1180, 780)
         self.set_border_width(0)
@@ -384,6 +386,11 @@ class PaintWindow(Gtk.Window):
         self._guide_colored_default = True
         self._animator: AnimatorWindow | None = None
         self._canvas_onion: cairo.ImageSurface | None = None
+        # Recorte: marco activo, arrastre en curso y copia reducida del dibujo.
+        self._crop: CropBox | None = None
+        self._crop_drag: tuple[str, float, float, tuple[float, float, float, float]] | None = None
+        self._crop_backdrop: cairo.ImageSurface | None = None
+        self._crop_autofit = False
         # Animación: la lista de fotogramas y cuál está ahora en el lienzo.
         self.anim = AnimationModel()
         self.anim.changed_callbacks.append(self._on_anim_changed)
@@ -404,6 +411,7 @@ class PaintWindow(Gtk.Window):
         center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         center.pack_start(self._build_guide_bar(), False, False, 0)
         center.pack_start(self._build_anim_bar(), False, False, 0)
+        center.pack_start(self._build_crop_bar(), False, False, 0)
         center.pack_start(self._build_canvas_area(), True, True, 0)
         body.pack_start(center, True, True, 0)
         body.pack_start(self._build_layers_panel(), False, False, 0)
@@ -419,6 +427,8 @@ class PaintWindow(Gtk.Window):
 
         if open_path:
             self._open_file(Path(open_path))
+            if crop and self.model.path:
+                self._crop_start()
 
     @staticmethod
     def _vscroll(child: Gtk.Widget) -> Gtk.Widget:
@@ -456,6 +466,11 @@ class PaintWindow(Gtk.Window):
         animate.set_tooltip_text("Simulador de movimiento: junta varias imágenes y míralas animadas")
         animate.connect("clicked", lambda *_: self._anim_start())
         header.pack_end(animate, False, False, 0)
+        crop = Gtk.Button(label="✂️ Recortar")
+        crop.get_style_context().add_class("paint-header-btn")
+        crop.set_tooltip_text("Recortar en cuadrado, 16:9, 9:16, 4:3… o libre (Ctrl+Mayús+X)")
+        crop.connect("clicked", lambda *_: self._crop_start())
+        header.pack_end(crop, False, False, 0)
         return header
 
     def _build_menubar(self) -> Gtk.MenuBar:
@@ -523,6 +538,7 @@ class PaintWindow(Gtk.Window):
         add_menu(
             "Imagen",
             [
+                ("Recortar…", self._crop_start),
                 ("Atributos del lienzo…", self._resize_dialog),
                 ("Limpiar imagen", self._clear_image),
             ],
@@ -853,6 +869,7 @@ class PaintWindow(Gtk.Window):
         self.canvas_scroll.get_style_context().add_class("paint-canvas-frame")
         self.canvas_scroll.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
         self.canvas_scroll.connect("scroll-event", self._on_scroll_zoom)
+        self.canvas_scroll.connect("size-allocate", self._on_canvas_resize)
 
         # Fixed host so text boxes can sit on top of the canvas at click positions.
         self.canvas_fixed = Gtk.Fixed()
@@ -876,6 +893,201 @@ class PaintWindow(Gtk.Window):
         self.canvas_fixed.put(self.drawing, CANVAS_PAD, CANVAS_PAD)
         self.canvas_scroll.add(self.canvas_fixed)
         return self.canvas_scroll
+
+    # ── Recortar ─────────────────────────────────────────────────────────
+
+    def _build_crop_bar(self) -> Gtk.Widget:
+        self.crop_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.crop_bar.get_style_context().add_class("paint-anim")
+        self.crop_bar.set_no_show_all(True)
+
+        ratios = Gtk.FlowBox()
+        ratios.set_selection_mode(Gtk.SelectionMode.NONE)
+        ratios.set_max_children_per_line(len(RATIOS))
+        ratios.set_column_spacing(4)
+        ratios.set_row_spacing(4)
+        self._crop_ratio_buttons: list[Gtk.Button] = []
+        for index, (label, _ratio, tip) in enumerate(RATIOS):
+            button = Gtk.Button(label=label)
+            button.get_style_context().add_class("paint-anim-btn")
+            button.set_tooltip_text(tip)
+            button.connect("clicked", lambda _b, i=index: self._crop_set_ratio(i))
+            ratios.add(button)
+            self._crop_ratio_buttons.append(button)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.crop_label = Gtk.Label(xalign=0)
+        self.crop_label.set_ellipsize(Pango.EllipsizeMode.END)
+        actions.pack_start(self.crop_label, True, True, 0)
+        for label, tip, handler, css in (
+            ("Recortar", "Aplicar el recorte (Intro)", self._crop_apply, "paint-anim-primary"),
+            ("Cancelar", "Salir sin recortar (Esc)", self._crop_cancel, None),
+        ):
+            button = Gtk.Button(label=label)
+            button.get_style_context().add_class("paint-anim-btn")
+            if css:
+                button.get_style_context().add_class(css)
+            button.set_tooltip_text(tip)
+            button.connect("clicked", lambda _b, cb=handler: cb())
+            actions.pack_end(button, False, False, 0)
+
+        for row in (ratios, actions):
+            row.show_all()
+            self.crop_bar.pack_start(row, False, False, 0)
+        return self.crop_bar
+
+    def _crop_start(self) -> None:
+        if self._crop is not None:
+            return
+        if self._anim_mode:
+            self._error("Termina la animación antes de recortar: todos los fotogramas deben medir lo mismo.")
+            return
+        self._commit_inline_text()
+        self.model.stop_guide()
+        self.model.clear_selection()
+        self._crop = CropBox(self.model.width, self.model.height)
+        self._crop_autofit = True
+        self.crop_bar.show()
+        self._crop_set_ratio(0)
+        self._crop_fit()
+
+    def _crop_cancel(self) -> None:
+        if self._crop is None:
+            return
+        self._crop = None
+        self._crop_drag = None
+        self._crop_backdrop = None
+        self.crop_bar.hide()
+        window = self.drawing.get_window()
+        if window is not None:
+            window.set_cursor(None)
+        self.drawing.queue_draw()
+
+    def _crop_apply(self) -> None:
+        if self._crop is None:
+            return
+        rect = self._crop.rect()
+        self._crop_cancel()
+        self.model.crop_canvas(*rect)
+
+    def _crop_set_ratio(self, index: int) -> None:
+        if self._crop is None:
+            return
+        self._crop.set_ratio(RATIOS[index][1])
+        for position, button in enumerate(self._crop_ratio_buttons):
+            context = button.get_style_context()
+            if position == index:
+                context.add_class("paint-anim-primary")
+            else:
+                context.remove_class("paint-anim-primary")
+        self._crop_changed()
+
+    def _crop_changed(self) -> None:
+        if self._crop is not None:
+            _x, _y, w, h = self._crop.rect()
+            self.crop_label.set_text(f"{w} × {h} px  ·  Arrastra el marco o sus bordes")
+        self.drawing.queue_draw()
+
+    def _on_canvas_resize(self, *_args) -> None:
+        if self._crop is not None and self._crop_autofit:
+            GLib.idle_add(self._crop_fit)
+
+    def _crop_fit(self) -> bool:
+        """Aleja el lienzo si hace falta para ver el marco entero."""
+        if self._crop is None or not self._crop_autofit:
+            return False
+        # Hueco para el margen del lienzo por los dos lados.
+        room_w = self.canvas_scroll.get_allocated_width() - 2 * CANVAS_PAD - 4
+        room_h = self.canvas_scroll.get_allocated_height() - 2 * CANVAS_PAD - 4
+        if room_w > 50 and room_h > 50:
+            zoom = max(ZOOM_MIN, min(1.0, room_w / self.model.width, room_h / self.model.height))
+            if abs(zoom - self.zoom) > 0.001:
+                self._set_zoom(zoom)
+                self._crop_autofit = True
+        return False
+
+    def _crop_paint_canvas(self, ctx: cairo.Context) -> None:
+        """Dibujo de fondo. Reducido se guarda, para arrastrar con fluidez."""
+        if self.zoom >= 1:
+            self.model.paint_to_context(ctx)
+            return
+        size = (max(1, round(self.model.width * self.zoom)), max(1, round(self.model.height * self.zoom)))
+        cached = self._crop_backdrop
+        if cached is None or (cached.get_width(), cached.get_height()) != size:
+            cached = cairo.ImageSurface(cairo.FORMAT_ARGB32, *size)
+            small = cairo.Context(cached)
+            small.scale(size[0] / self.model.width, size[1] / self.model.height)
+            self.model.paint_to_context(small)
+            self._crop_backdrop = cached
+        ctx.save()
+        ctx.scale(self.model.width / size[0], self.model.height / size[1])
+        ctx.set_source_surface(cached, 0, 0)
+        ctx.paint()
+        ctx.restore()
+
+    def _draw_crop(self, ctx: cairo.Context) -> None:
+        assert self._crop is not None
+        x, y, w, h = self._crop.rect()
+        pixel = 1 / self.zoom
+        ctx.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        ctx.rectangle(0, 0, self.model.width, self.model.height)
+        ctx.rectangle(x, y, w, h)
+        ctx.set_source_rgba(0, 0, 0, 0.55)
+        ctx.fill()
+        # Tercios, para encuadrar.
+        for part in (1, 2):
+            ctx.move_to(x + w * part / 3, y)
+            ctx.line_to(x + w * part / 3, y + h)
+            ctx.move_to(x, y + h * part / 3)
+            ctx.line_to(x + w, y + h * part / 3)
+        ctx.set_source_rgba(1, 1, 1, 0.5)
+        ctx.set_line_width(pixel)
+        ctx.stroke()
+        for color, line in (((0, 0, 0, 0.6), 4), ((1, 1, 1, 1), 2)):
+            ctx.rectangle(x, y, w, h)
+            ctx.set_source_rgba(*color)
+            ctx.set_line_width(line * pixel)
+            ctx.stroke()
+        half = 5 * pixel
+        for sx, sy in HANDLES.values():
+            # Hacia dentro en el borde del lienzo, para que se vean enteros.
+            hx = max(half, min(self.model.width - half, x + w * (sx + 1) / 2))
+            hy = max(half, min(self.model.height - half, y + h * (sy + 1) / 2))
+            ctx.rectangle(hx - half, hy - half, 2 * half, 2 * half)
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(0.04, 0.24, 0.29)
+            ctx.set_line_width(1.5 * pixel)
+            ctx.stroke()
+
+    def _crop_motion(self, event: Gdk.EventMotion) -> None:
+        assert self._crop is not None
+        x, y = self._to_canvas(event.x, event.y)
+        if self._crop_drag is not None:
+            handle, x0, y0, start = self._crop_drag
+            self._crop.drag(handle, start, x - x0, y - y0)
+            self._crop_changed()
+            return
+        handle = self._crop.handle_at(x, y, 10 / self.zoom)
+        name = {None: "default", "move": "move"}.get(handle, f"{handle}-resize")
+        self.drawing.get_window().set_cursor(Gdk.Cursor.new_from_name(self.drawing.get_display(), name))
+
+    def _crop_key(self, key: str, event: Gdk.EventKey) -> bool:
+        assert self._crop is not None
+        if key == "escape":
+            self._crop_cancel()
+        elif key in {"return", "kp_enter"}:
+            self._crop_apply()
+        elif key in {"up", "down", "left", "right"}:
+            step = self._nudge_step(event)
+            dx, dy = {"up": (0, -step), "down": (0, step), "left": (-step, 0), "right": (step, 0)}[key]
+            crop = self._crop
+            crop.drag("move", (crop.x, crop.y, crop.w, crop.h), dx, dy)
+            self._crop_changed()
+        else:
+            # Suprimir borraría dibujo que el marco no señala.
+            return key in {"delete", "kp_delete", "backspace"}
+        return True
 
     # ── Aprende a dibujar (dibujo guiado) ────────────────────────────────
 
@@ -1302,6 +1514,7 @@ class PaintWindow(Gtk.Window):
         self._color_providers[button] = provider
 
     def _set_tool(self, tool: Tool) -> None:
+        self._crop_cancel()
         if tool != Tool.TEXT:
             self._commit_inline_text()
         if tool != Tool.SELECT:
@@ -1398,6 +1611,7 @@ class PaintWindow(Gtk.Window):
         return (x / self.zoom, y / self.zoom)
 
     def _set_zoom(self, value: float) -> None:
+        self._crop_autofit = False
         self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, float(value)))
         self._sync_canvas_size()
         self.drawing.queue_draw()
@@ -1478,6 +1692,11 @@ class PaintWindow(Gtk.Window):
         ctx.set_source_rgb(1, 1, 1)
         ctx.rectangle(0, 0, self.model.width, self.model.height)
         ctx.fill()
+        if self._crop is not None:
+            self._crop_paint_canvas(ctx)
+            self._draw_crop(ctx)
+            ctx.restore()
+            return False
         self.model.paint_to_context(ctx)
         if self._canvas_onion is not None:
             # Papel cebolla del animador: el fotograma anterior, transparente.
@@ -1493,6 +1712,13 @@ class PaintWindow(Gtk.Window):
     def _on_button_press(self, _widget: Gtk.DrawingArea, event: Gdk.EventButton) -> bool:
         if event.button not in (1, 3):
             return False
+        if self._crop is not None:
+            x, y = self._to_canvas(event.x, event.y)
+            handle = self._crop.handle_at(x, y, 10 / self.zoom) if event.button == 1 else None
+            if handle is not None:
+                crop = self._crop
+                self._crop_drag = (handle, x, y, (crop.x, crop.y, crop.w, crop.h))
+            return True
         # Clicking the canvas commits any open text box first (unless placing another).
         if self.model.tool != Tool.TEXT:
             self._commit_inline_text()
@@ -1512,6 +1738,9 @@ class PaintWindow(Gtk.Window):
     def _on_button_release(self, _widget: Gtk.DrawingArea, event: Gdk.EventButton) -> bool:
         if event.button not in (1, 3):
             return False
+        if self._crop is not None:
+            self._crop_drag = None
+            return True
         if self.model.tool == Tool.TEXT:
             return True
         x, y = self._to_canvas(event.x, event.y)
@@ -1519,6 +1748,9 @@ class PaintWindow(Gtk.Window):
         return True
 
     def _on_motion(self, _widget: Gtk.DrawingArea, event: Gdk.EventMotion) -> bool:
+        if self._crop is not None:
+            self._crop_motion(event)
+            return True
         x, y = self._to_canvas(event.x, event.y)
         if event.state & (Gdk.ModifierType.BUTTON1_MASK | Gdk.ModifierType.BUTTON3_MASK):
             if self.model.tool != Tool.TEXT:
@@ -1534,6 +1766,8 @@ class PaintWindow(Gtk.Window):
         return True
 
     def _on_model_changed(self) -> None:
+        # Deshacer, abrir otra imagen, etc. dejan el marco sin sentido.
+        self._crop_cancel()
         self._sync_canvas_size()
         self.drawing.queue_draw()
         self._rebuild_layers_list()
@@ -1927,7 +2161,7 @@ class PaintWindow(Gtk.Window):
 
     def _open_file(self, path: Path) -> None:
         try:
-            pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(path))
+            pixbuf = load_pixbuf(path)
         except Exception as exc:  # noqa: BLE001
             self._error(f"No se pudo abrir {path.name}: {exc}")
             return
@@ -1936,7 +2170,8 @@ class PaintWindow(Gtk.Window):
         self.model.load_surface(surface_from_pixbuf_fast(pixbuf, max_side=None), path=str(path))
 
     def _save(self) -> None:
-        if self.model.path:
+        # Un WebP, GIF o SVG no se pisa con datos PNG: se guarda aparte.
+        if self.model.path and Path(self.model.path).suffix.lower() in WRITABLE_SUFFIXES:
             self._write_png(Path(self.model.path))
         else:
             self._save_as()
@@ -1954,8 +2189,12 @@ class PaintWindow(Gtk.Window):
             Gtk.ResponseType.ACCEPT,
         )
         dialog.set_do_overwrite_confirmation(True)
-        dialog.set_current_folder(str(self._default_pictures_dir()))
-        dialog.set_current_name("dibujo.png")
+        current = Path(self.model.path) if self.model.path else None
+        if current is not None and current.parent.is_dir():
+            dialog.set_current_folder(str(current.parent))
+        else:
+            dialog.set_current_folder(str(self._default_pictures_dir()))
+        dialog.set_current_name(f"{current.stem}.png" if current is not None else "dibujo.png")
         dialog.add_filter(self._image_filter())
         all_filter = Gtk.FileFilter()
         all_filter.set_name("Todos los archivos")
@@ -1969,7 +2208,7 @@ class PaintWindow(Gtk.Window):
                 self._error("No se pudo obtener la ruta para guardar.")
             return
         target = Path(path)
-        if target.suffix.lower() not in {".png", ".jpg", ".jpeg", ".bmp"}:
+        if target.suffix.lower() not in WRITABLE_SUFFIXES:
             target = target.with_suffix(".png")
         self._write_png(target)
 
@@ -2564,6 +2803,11 @@ class PaintWindow(Gtk.Window):
     def _on_key(self, _widget: Gtk.Widget, event: Gdk.EventKey) -> bool:
         ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
         key = (Gdk.keyval_name(event.keyval) or "").lower()
+        if ctrl and event.state & Gdk.ModifierType.SHIFT_MASK and key == "x":
+            self._crop_start()
+            return True
+        if self._crop is not None and not ctrl and self._crop_key(key, event):
+            return True
         if key in {"delete", "kp_delete", "backspace"}:
             if self.model.delete_selection():
                 return True
@@ -2644,11 +2888,11 @@ def _force_light_theme() -> None:
         settings.set_property("gtk-theme-name", "Adwaita")
 
 
-def run(open_path: str | None = None) -> int:
+def run(open_path: str | None = None, *, crop: bool = False) -> int:
     _force_light_theme()
     _install_style()
     apply_branding()
-    window = PaintWindow(open_path=open_path)
+    window = PaintWindow(open_path=open_path, crop=crop)
     window.show_all()
     Gtk.main()
     return 0

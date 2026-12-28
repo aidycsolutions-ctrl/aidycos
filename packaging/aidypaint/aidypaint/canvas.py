@@ -1142,6 +1142,25 @@ class CanvasModel:
         self._preview = None
         self.notify()
 
+    def crop_canvas(self, x: int, y: int, width: int, height: int) -> bool:
+        """Recorta todas las capas a ese rectángulo. Se puede deshacer."""
+        x, y = max(0, int(x)), max(0, int(y))
+        width, height = min(int(width), self.width - x), min(int(height), self.height - y)
+        if width < 1 or height < 1 or (width, height) == (self.width, self.height):
+            return False
+        self.snapshot()
+        self.layers = [
+            Layer(layer.name, _crop_surface(layer.surface, x, y, width, height), layer.visible, layer.opacity)
+            for layer in self.layers
+        ]
+        self._width = width
+        self._height = height
+        self.selection = None
+        self.dirty = True
+        self._preview = None
+        self.notify()
+        return True
+
     def load_surface(self, surface: cairo.ImageSurface, path: str | None = None) -> None:
         self.snapshot()
         self._width = surface.get_width()

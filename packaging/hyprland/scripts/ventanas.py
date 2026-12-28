@@ -59,10 +59,12 @@ GAP = 8
 # Keep maximized/snapped windows clear of the Jugoo top bar even if the
 # compositor reports a collapsed exclusive zone (bar-retract edge cases).
 SHELL_TOP_MIN = 57
-# Apps that should open snapped to the work area under the Jugoo bar.
+# Apps that should open snapped to the work area under the Jugoo bar. Only
+# floating windows are snapped, so file managers must stay out: their main
+# window tiles, and what floats are their dialogs (rename, open with…).
 _AUTO_MAX_CLASS = re.compile(
     r"^(firefox(?:-esr)?|org\.mozilla\.firefox|google-chrome(?:-[\w-]+)?|chrome-[\w-]+|"
-    r"chromium(?:-browser)?|thunar|org\.xfce\.thunar|aidycexplorer)$",
+    r"chromium(?:-browser)?)$",
     re.IGNORECASE,
 )
 # CSD apps: never leave them in compositor maximize (fs=1) or they hide

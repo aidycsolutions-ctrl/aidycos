@@ -9,7 +9,7 @@
 #   --user        instala solo para tu usuario en ~/.local (por defecto, sin sudo)
 #   --system      instala para todos en /opt/aidyc/aidycexplorer + /usr/local/bin (pide sudo)
 #   --default     además, usa AidyCExplorer para abrir carpetas (solo tu usuario)
-#   --no-deps     no intenta instalar GTK, PyGObject ni GStreamer
+#   --no-deps     no intenta instalar GTK, PyGObject, GStreamer, bsdtar ni 7zip
 #   --ref REF     rama o tag a descargar cuando no hay copia local (por defecto: main)
 set -euo pipefail
 
@@ -62,18 +62,27 @@ install_deps() {
     $SUDO apt-get update -qq || true
     $SUDO apt-get install -y python3 python3-gi gir1.2-gtk-3.0 \
       gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-gtk3 gstreamer1.0-plugins-good || true
+    # Aparte: si la distribución no tiene uno de estos, no debe impedir lo demás.
+    $SUDO apt-get install -y libarchive-tools || true
+    $SUDO apt-get install -y 7zip || $SUDO apt-get install -y p7zip-full || true
   elif command -v dnf >/dev/null 2>&1; then
     say "Instalando dependencias (dnf)…"
     $SUDO dnf install -y python3 python3-gobject gtk3 gstreamer1-plugins-good gstreamer1-plugins-good-gtk || true
+    $SUDO dnf install -y bsdtar || true
+    $SUDO dnf install -y 7zip || $SUDO dnf install -y p7zip-plugins || true
   elif command -v pacman >/dev/null 2>&1; then
     say "Instalando dependencias (pacman)…"
     $SUDO pacman -S --needed --noconfirm python python-gobject gtk3 gst-plugins-good gst-plugin-gtk || true
+    $SUDO pacman -S --needed --noconfirm libarchive || true
+    $SUDO pacman -S --needed --noconfirm 7zip || true
   elif command -v zypper >/dev/null 2>&1; then
     say "Instalando dependencias (zypper)…"
     $SUDO zypper --non-interactive install python3 python3-gobject python3-gobject-Gdk typelib-1_0-Gtk-3_0 \
       gstreamer-plugins-good gstreamer-plugins-good-gtk || true
+    $SUDO zypper --non-interactive install bsdtar || true
+    $SUDO zypper --non-interactive install 7zip || true
   else
-    warn "Gestor de paquetes no reconocido. Instala a mano: python3, PyGObject y GTK 3 (y GStreamer para el reproductor)."
+    warn "Gestor de paquetes no reconocido. Instala a mano: python3, PyGObject y GTK 3 (GStreamer para el reproductor; bsdtar y 7zip para extraer comprimidos)."
   fi
 }
 

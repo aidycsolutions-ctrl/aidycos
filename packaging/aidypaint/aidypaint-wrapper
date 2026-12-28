@@ -9,4 +9,6 @@ else
   exit 1
 fi
 export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+# No importar .py sueltos de la carpeta desde la que se abre (Python 3.11+).
+export PYTHONSAFEPATH=1
 exec python3 -m aidypaint "$@"

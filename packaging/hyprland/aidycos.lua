@@ -326,7 +326,7 @@ function M.final()
     -- AidyPaint: los colores tienen que verse tal cual, sin transparencia ni
     -- desenfoque del fondo. La ventana de Animación flota para no robarle
     -- medio escritorio al lienzo.
-    hl.window_rule({ name = "aidycos-aidypaint-opaco", match = { class = "^(aidypaint)$" },
+    hl.window_rule({ name = "aidycos-aidypaint-opaco", match = { class = "^(aidypaint|aidypaint-visor)$" },
                      opacity = "1.0 override", no_blur = true })
     hl.window_rule({ name = "aidycos-aidypaint-animacion",
                      match = { class = "^(aidypaint)$", title = "^AidyPaint — Animación$" },

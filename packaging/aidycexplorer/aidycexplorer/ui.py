@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from pathlib import Path
 
 import gi
@@ -14,6 +15,7 @@ gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
+from .archives import ArchiveError, Cancelled, Extraction, PasswordNeeded, is_archive
 from .branding import apply_branding, load_logo_pixbuf
 from .sizes import FolderSizer
 from .fs import (
@@ -43,6 +45,7 @@ from .fs import (
     rename_entry,
     resolve_start,
     restore_trash,
+    starts_with,
     user_places,
 )
 
@@ -84,6 +87,7 @@ THUMB_SIZE = 80
 LIST_ICON_SIZE = 24
 PREVIEW_MAX = 232
 PREVIEW_ICON = 96
+TYPING_PAUSE = 1.0  # segundos; después, otra letra empieza un filtro nuevo
 
 _CLIP_URIS, _CLIP_GNOME, _CLIP_TEXT = 0, 1, 2
 _CLIPBOARD_TARGETS = [
@@ -511,6 +515,14 @@ class ExplorerWindow(Gtk.Window):
         # Tamaño de carpetas: se calcula en un hilo y llega por GLib.idle_add.
         self.sizer = FolderSizer(lambda path, result: GLib.idle_add(self._on_folder_size, path, result))
         self.connect("destroy", lambda *_a: self.sizer.close())
+        # Letras pulsadas sobre la lista: solo se muestra lo que empieza por ellas.
+        self._prefix = ""
+        self._prefix_time = 0.0
+        # Extracción de comprimidos: una a la vez, en un hilo; el resto espera aquí.
+        self._extraction: Extraction | None = None
+        self._extract_queue: list[tuple[Path, Path, str | None]] = []
+        self._closed = False
+        self.connect("destroy", self._on_destroy_extractions)
         self._details_wanted = True
         self._details_forced = False
         self._layout_width = 0
@@ -998,8 +1010,33 @@ class ExplorerWindow(Gtk.Window):
         self.free_label.set_no_show_all(True)
         self.free_bar.set_no_show_all(True)
         bar.pack_start(self.status, True, True, 0)
+
+        self.prefix_button = Gtk.Button(label="")
+        self.prefix_button.get_style_context().add_class("explorer-btn")
+        self.prefix_button.set_tooltip_text("Quitar el filtro (Esc)")
+        self.prefix_button.set_focus_on_click(False)
+        self.prefix_button.connect("clicked", lambda *_a: self._filter_prefix(""))
+        self.prefix_button.set_no_show_all(True)
+        bar.pack_start(self.prefix_button, False, False, 0)
+
+        self.extract_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.extract_spinner = Gtk.Spinner()
+        self.extract_label = Gtk.Label(label="")
+        self.extract_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self.extract_label.set_max_width_chars(36)
+        cancel = Gtk.Button(label="Cancelar")
+        cancel.get_style_context().add_class("explorer-btn")
+        cancel.set_tooltip_text("Cancelar la extracción")
+        cancel.connect("clicked", lambda *_a: self._cancel_extractions())
+        self.extract_box.pack_start(self.extract_spinner, False, False, 0)
+        self.extract_box.pack_start(self.extract_label, False, False, 0)
+        self.extract_box.pack_start(cancel, False, False, 0)
+        self.extract_box.show_all()
+        self.extract_box.set_no_show_all(True)
+        self.extract_box.hide()
         bar.pack_end(self.free_bar, False, False, 0)
         bar.pack_end(self.free_label, False, False, 0)
+        bar.pack_end(self.extract_box, False, False, 0)
         return bar
 
     def _tool(self, icon: str, tooltip: str, handler) -> Gtk.Button:
@@ -1050,6 +1087,7 @@ class ExplorerWindow(Gtk.Window):
             self.history_index = len(self.history) - 1
         self.mode = mode
         self.current = path
+        self._prefix = ""
         self._pending_select = select
         self._setup_drag_source()
         self.sizer.reset()
@@ -1127,7 +1165,13 @@ class ExplorerWindow(Gtk.Window):
         if len(self.store):
             self.view_stack.set_visible_child_name(self.view_mode)
             return
-        if self.search.get_text().strip():
+        if self._prefix:
+            icon, title, hint = (
+                "system-search-symbolic",
+                f"Nada empieza por «{self._prefix}»",
+                "Pulsa Esc para volver a ver todo.",
+            )
+        elif self.search.get_text().strip():
             icon, title, hint = (
                 "system-search-symbolic",
                 "Sin resultados",
@@ -1170,7 +1214,12 @@ class ExplorerWindow(Gtk.Window):
         self.free_bar.set_visible(not self._layout_width or self._layout_width >= 900)
 
     def _reload(self) -> None:
-        self.store.clear()
+        # Al vaciarse, la lista avisa de cambios de selección con filas que ya no existen.
+        self._syncing_selection = True
+        try:
+            self.store.clear()
+        finally:
+            self._syncing_selection = False
         if self.mode == "trash":
             self.path_entry.set_text("trash://")
             self.set_title("AidyCExplorer — Papelera")
@@ -1194,6 +1243,12 @@ class ExplorerWindow(Gtk.Window):
         query = self.search.get_text().strip().casefold()
         if query:
             entries = [entry for entry in entries if query in entry.name.casefold()]
+        if self._prefix and self._pending_select and not starts_with(self._pending_select, self._prefix):
+            self._prefix = ""  # lo recién creado o renombrado tiene que verse
+        if self._prefix:
+            entries = [entry for entry in entries if starts_with(entry.name, self._prefix)]
+        self.prefix_button.set_label(f"Empieza por «{self._prefix}»  ✕")
+        self.prefix_button.set_visible(bool(self._prefix))
         entries = self._sorted(entries)
         for entry in entries:
             size_text, size_bytes = (
@@ -1527,6 +1582,9 @@ class ExplorerWindow(Gtk.Window):
             if player.available():
                 player.play(path, show_hidden=self.show_hidden)
                 return
+        if app is None and self.mode != "trash" and is_archive(path):
+            self._ask_archive(path)
+            return
         try:
             if app is not None:
                 launched = app.launch_uris([path.as_uri()], None)
@@ -1846,6 +1904,13 @@ class ExplorerWindow(Gtk.Window):
             if len(rows) == 1 and not rows[0]["is_dir"]:
                 first.append(("Abrir con…", self._open_with_selected, "", none, False))
             groups.append(first)
+        if rows and not trash and all(not row["is_dir"] and is_archive(Path(str(row["path"]))) for row in rows):
+            groups.append(
+                [
+                    ("Extraer aquí", self._extract_here, "", none, False),
+                    ("Extraer en…", self._extract_to, "", none, False),
+                ]
+            )
         if trash:
             if rows:
                 groups.append([("Restaurar", self._restore_selected, "", none, False)])
@@ -1922,6 +1987,117 @@ class ExplorerWindow(Gtk.Window):
             self._navigate("path", path)
             return
         self._open_file(path)
+
+    # --- Extraer comprimidos ----------------------------------------------------
+
+    def _ask_archive(self, path: Path) -> None:
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"¿Extraer «{path.name}»?",
+        )
+        self._style_dialog(dialog)
+        dialog.format_secondary_text("Se extraerá en esta misma carpeta, sin reemplazar nada.")
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Abrir con…", Gtk.ResponseType.NO)
+        dialog.add_button("Extraer aquí", Gtk.ResponseType.OK).get_style_context().add_class("suggested-action")
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        response = dialog.run()
+        dialog.destroy()
+        if response == Gtk.ResponseType.OK:
+            self._queue_extractions([path], path.parent)
+        elif response == Gtk.ResponseType.NO:
+            self._open_with_selected()
+
+    def _extract_here(self) -> None:
+        self._queue_extractions([Path(str(row["path"])) for row in self._selected_rows()], self.current)
+
+    def _extract_to(self) -> None:
+        paths = [Path(str(row["path"])) for row in self._selected_rows()]
+        dialog = Gtk.FileChooserDialog(
+            title="Extraer en…", transient_for=self, action=Gtk.FileChooserAction.SELECT_FOLDER
+        )
+        self._style_dialog(dialog)
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Extraer", Gtk.ResponseType.OK).get_style_context().add_class("suggested-action")
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.set_current_folder(str(self.current))
+        response = dialog.run()
+        chosen = dialog.get_filename()
+        dialog.destroy()
+        if response == Gtk.ResponseType.OK and chosen:
+            self._queue_extractions(paths, Path(chosen))
+
+    def _queue_extractions(self, paths: list[Path], dest: Path) -> None:
+        self._extract_queue += [(path, dest, None) for path in paths]
+        if self._extraction is None:
+            self._next_extraction()
+        else:
+            self._update_extract_box()
+
+    def _next_extraction(self) -> None:
+        if self._extract_queue and not self._closed:
+            path, dest, password = self._extract_queue.pop(0)
+            job = Extraction(
+                path,
+                dest,
+                lambda result, error: GLib.idle_add(self._on_extracted, result, error),
+                password,
+            )
+            self._extraction = job
+            job.start()
+        self._update_extract_box()
+
+    def _update_extract_box(self) -> None:
+        if self._closed:
+            return
+        if self._extraction is None:
+            self.extract_spinner.stop()
+            self.extract_box.hide()
+            return
+        waiting = f" (faltan {len(self._extract_queue)})" if self._extract_queue else ""
+        self.extract_label.set_text(f"Extrayendo {self._extraction.archive.name}…{waiting}")
+        self.extract_spinner.start()
+        self.extract_box.show()
+
+    def _cancel_extractions(self) -> None:
+        self._extract_queue.clear()
+        if self._extraction is not None:
+            self._extraction.cancel()
+            self.extract_label.set_text("Cancelando…")
+
+    def _on_destroy_extractions(self, *_args) -> None:
+        self._closed = True
+        self._extract_queue.clear()
+        if self._extraction is not None:
+            self._extraction.cancel()
+
+    def _on_extracted(self, result: Path | None, error: ArchiveError | None) -> bool:
+        job = self._extraction
+        if self._closed or job is None:
+            return GLib.SOURCE_REMOVE
+        if result is not None:
+            if self.mode != "trash" and result.parent == self.current:
+                self._pending_select = result.name
+                self._files_changed()
+            self.status.set_text(f"Extraído: {result.name}")
+        elif isinstance(error, Cancelled):
+            self.status.set_text("Extracción cancelada")
+        elif isinstance(error, PasswordNeeded):
+            label = f"Contraseña de «{job.archive.name}»"
+            if error.wrong:
+                label = f"La contraseña no es correcta. {label}"
+            password = self._prompt("Archivo con contraseña", label, "", secret=True)
+            if password:
+                self._extract_queue.insert(0, (job.archive, job.dest_dir, password))
+        else:
+            self._error(f"{job.archive.name}\n\n{error}")
+        # Hasta aquí _extraction sigue puesto: lo que se pida con un diálogo abierto espera su turno.
+        self._extraction = None
+        self._next_extraction()
+        return GLib.SOURCE_REMOVE
 
     def _open_with_selected(self) -> None:
         rows = self._selected_rows()
@@ -2160,6 +2336,28 @@ class ExplorerWindow(Gtk.Window):
         size = "—" if row["is_dir"] else human_size(path.stat().st_size if path.exists() else None)
         self._info(f"{row['name']}\nTipo: {kind}\nTamaño: {size}\nRuta: {path}{origin}")
 
+    def _filter_prefix(self, prefix: str) -> None:
+        self._prefix = prefix
+        self._prefix_time = time.monotonic()
+        self._reload()
+        self.view.grab_focus()
+        first = self.store.get_iter_first()
+        if prefix and first is not None:  # Intro abre la primera coincidencia
+            self._select_paths({self.store.get_value(first, COL_PATH)})
+
+    def _type_prefix(self, event: Gdk.EventKey) -> bool:
+        """A plain character over the list filters by how names start."""
+        blocked = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SUPER_MASK
+        code = Gdk.keyval_to_unicode(event.keyval)
+        char = chr(code) if code else ""
+        if event.state & blocked or not char.isprintable() or not char:
+            return False
+        typing = bool(self._prefix) and time.monotonic() - self._prefix_time < TYPING_PAUSE
+        if char.isspace() and not typing:
+            return False
+        self._filter_prefix(self._prefix + char if typing else char)
+        return True
+
     def _on_key(self, _widget, event: Gdk.EventKey) -> bool:
         key = Gdk.keyval_name(event.keyval) or ""
         ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
@@ -2184,6 +2382,12 @@ class ExplorerWindow(Gtk.Window):
             return True
         if alt and key == "Up":
             self._up()
+            return True
+        if self._prefix and key == "Escape":
+            self._filter_prefix("")
+            return True
+        if self._prefix and key == "BackSpace":
+            self._filter_prefix(self._prefix[:-1])
             return True
         if key in {"BackSpace", "Back"}:
             self._up()
@@ -2236,9 +2440,9 @@ class ExplorerWindow(Gtk.Window):
             else:
                 self._trash_selected()
             return True
-        return False
+        return self._type_prefix(event)
 
-    def _prompt(self, title: str, label: str, text: str) -> str | None:
+    def _prompt(self, title: str, label: str, text: str, *, secret: bool = False) -> str | None:
         dialog = Gtk.Dialog(title=title, transient_for=self, flags=0)
         self._style_dialog(dialog)
         dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
@@ -2252,6 +2456,7 @@ class ExplorerWindow(Gtk.Window):
         box.add(caption)
         entry = Gtk.Entry()
         entry.set_text(text)
+        entry.set_visibility(not secret)
         entry.set_activates_default(True)
         box.add(entry)
         dialog.set_default_size(380, 130)

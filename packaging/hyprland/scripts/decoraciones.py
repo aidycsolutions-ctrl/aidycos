@@ -48,6 +48,7 @@ _FORCE_HYPRBARS_CLASS = frozenset(
         "aidyship",
         "aidycalc",
         "aidypaint",
+        "aidypaint-visor",
         "aidycexplorer",
         "kitty",
         "thunar",

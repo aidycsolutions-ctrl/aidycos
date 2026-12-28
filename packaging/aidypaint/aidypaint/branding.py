@@ -13,6 +13,8 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
 APP_ID = "aidypaint"
 APP_NAME = "AidyPaint"
+VIEWER_ID = "aidypaint-visor"
+VIEWER_NAME = "Visor de imágenes"
 ICON_CANDIDATES = (
     Path(__file__).resolve().parent.parent / "aidypaint.png",
     Path("/usr/share/pixmaps/aidypaint.png"),
@@ -44,14 +46,15 @@ def load_logo_pixbuf(size: int = 28) -> GdkPixbuf.Pixbuf | None:
         return None
 
 
-def apply_branding(window: Gtk.Window | None = None) -> None:
+def apply_branding(window: Gtk.Window | None = None, *, viewer: bool = False) -> None:
     global _applied
+    app_id = VIEWER_ID if viewer else APP_ID
     icon = resolve_icon_path()
     if not _applied:
-        GLib.set_prgname(APP_ID)
-        GLib.set_application_name(APP_NAME)
+        GLib.set_prgname(app_id)
+        GLib.set_application_name(VIEWER_NAME if viewer else APP_NAME)
         try:
-            Gdk.set_program_class(APP_ID)
+            Gdk.set_program_class(app_id)
         except AttributeError:
             pass
         Gtk.Window.set_default_icon_name(APP_ID)
@@ -64,7 +67,7 @@ def apply_branding(window: Gtk.Window | None = None) -> None:
 
     if window is None:
         return
-    window.set_wmclass(APP_ID, APP_ID)
+    window.set_wmclass(app_id, app_id)
     window.set_icon_name(APP_ID)
     if icon is not None:
         try:

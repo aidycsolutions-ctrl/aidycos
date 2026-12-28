@@ -1420,6 +1420,8 @@ install_aidycexplorer() {
   apt_install_missing gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
     gstreamer1.0-gtk3 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
     gstreamer1.0-libav
+  # Extraer comprimidos: bsdtar, y 7z para los que tienen contraseña.
+  apt_install_missing libarchive-tools 7zip
   sudo install -d -m 0755 "${explorer_dir}/aidycexplorer" /usr/local/bin /usr/share/applications /etc/xdg
   sudo install -m 0644 "${ROOT}/packaging/aidycexplorer/aidycexplorer/"*.py "${explorer_dir}/aidycexplorer/"
   sudo install -m 0644 "${ROOT}/packaging/aidycexplorer/README.md" "${explorer_dir}/README.md"
@@ -1591,6 +1593,7 @@ install_aidypaint() {
   fi
   sudo install -m 0755 "${ROOT}/packaging/aidypaint/aidypaint-wrapper" /usr/local/bin/aidypaint
   sudo install -m 0644 "${desktop_entry}" /usr/share/applications/aidypaint.desktop
+  sudo install -m 0644 "${ROOT}/packaging/aidypaint/aidypaint-visor.desktop" /usr/share/applications/aidypaint-visor.desktop
   for icon_size in 16 24 32 48 64 128 256 512; do
     if [[ -f "${ROOT}/packaging/aidypaint/icons/aidypaint-${icon_size}.png" ]]; then
       sudo install -D -m 0644 \
@@ -1600,6 +1603,12 @@ install_aidypaint() {
   done
   install -d "${desktop_dir}" "${HOME}/.local/share/icons/hicolor"
   install -m 0644 "${desktop_entry}" "${desktop_dir}/aidypaint.desktop"
+  install -m 0644 "${ROOT}/packaging/aidypaint/aidypaint-visor.desktop" "${desktop_dir}/aidypaint-visor.desktop"
+  # Las imágenes se abren en el visor, no en el editor.
+  python3 -B "${ROOT}/packaging/aidypaint/aidypaint/mime.py" "${HOME}/.config/mimeapps.list"
+  sudo python3 -B "${ROOT}/packaging/aidypaint/aidypaint/mime.py" /etc/xdg/mimeapps.list
+  # Con un umask cerrado quedaba solo para root y nadie leía los predeterminados.
+  sudo chmod 0644 /etc/xdg/mimeapps.list
   for icon_size in 16 24 32 48 64 128 256 512; do
     if [[ -f "${ROOT}/packaging/aidypaint/icons/aidypaint-${icon_size}.png" ]]; then
       install -D -m 0644 \

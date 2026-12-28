@@ -37,6 +37,7 @@ from aidycexplorer.fs import (  # noqa: E402
     rename_entry,
     resolve_start,
     restore_trash,
+    starts_with,
     user_places,
     validate_name,
 )
@@ -71,6 +72,13 @@ class ExplorerFsTests(unittest.TestCase):
             hidden = [entry.name for entry in list_directory(root, show_hidden=True)]
             self.assertIn(".secret", hidden)
             self.assertEqual(human_size(1536), "1.5 KB")
+
+    def test_starts_with_ignores_case_and_accents_but_not_enye(self) -> None:
+        self.assertTrue(starts_with("Álbum", "a"))
+        self.assertTrue(starts_with("factura.pdf", "FAC"))
+        self.assertTrue(starts_with("Ñandú", "ñ"))
+        self.assertFalse(starts_with("Ñandú", "n"))
+        self.assertFalse(starts_with("mi factura.pdf", "f"))
 
     def test_friendly_dates_for_the_list(self) -> None:
         now = datetime(2026, 12, 25, 18, 30)

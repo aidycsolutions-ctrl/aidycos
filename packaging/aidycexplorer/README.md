@@ -10,6 +10,8 @@ funciona en cualquier distribución y se distribuye por separado.
   para escribir una ruta.
 - Vista de lista (nombre, tamaño, tipo, fecha) o iconos grandes (`Ctrl+1` / `Ctrl+2`);
   clic en una cabecera para ordenar.
+- Pulsa una letra y solo se ve lo que empieza por ella; escribe varias seguidas para afinar
+  («fac»). `Intro` abre la primera, `Retroceso` borra una letra y `Esc` vuelve a mostrar todo.
 - Panel de detalles a la derecha con previsualización de imágenes, datos del archivo y
   botones Abrir / Abrir con… (`F9` lo muestra u oculta).
 - Espacio libre del disco en la barra de estado y tamaño total de lo seleccionado.
@@ -20,6 +22,10 @@ funciona en cualquier distribución y se distribuye por separado.
 - Reproductor integrado de audio y video: doble clic en el archivo. Sigue con los demás
   de la carpeta; `Espacio` pausa, `←`/`→` salta 5 s, `N`/`P` siguiente/anterior,
   `F` pantalla completa. Cerrar el explorador no corta la música.
+- Extraer comprimidos: doble clic o clic derecho → «Extraer aquí» / «Extraer en…». Admite
+  zip, 7z, rar, tar (gz, bz2, xz, zst), gz, bz2 y xz. Si trae varios elementos crea una carpeta con su
+  nombre; nunca reemplaza archivos y se puede cancelar. Pide la contraseña de los zip y 7z
+  protegidos (los rar con contraseña no se admiten).
 - Abrir con… para elegir la aplicación (y, si quieres, dejarla como predeterminada).
 - En AidyCOS, `Super+E` abre el explorador y las carpetas del sistema también lo usan.
 
@@ -75,5 +81,6 @@ Deja en `dist/`:
 
 Requisitos: Python 3.9 o superior, PyGObject y GTK 3. El reproductor integrado usa
 GStreamer; sin él, los audios y videos se abren con la aplicación del sistema.
+Para extraer usa `bsdtar` (paquete `libarchive-tools`) y, si hay contraseña, `7z` (paquete `7zip`).
 
 Licencia MIT (ver `LICENSE`).

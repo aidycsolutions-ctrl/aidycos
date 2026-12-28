@@ -27,6 +27,10 @@ install_icons() {
   done
 }
 
+visor_predeterminado() {
+  python3 -B "$ROOT/packaging/aidypaint/aidypaint/mime.py" "${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list"
+}
+
 if [[ "${USER_MODE}" == 1 ]]; then
   SHARE="${HOME}/.local/share"
   BIN="${HOME}/.local/bin"
@@ -42,10 +46,13 @@ if [[ "${USER_MODE}" == 1 ]]; then
 #!/bin/sh
 set -eu
 export PYTHONPATH=${APP_DIR}\${PYTHONPATH:+:\$PYTHONPATH}
+export PYTHONSAFEPATH=1
 exec python3 -m aidypaint "\$@"
 EOF
   chmod 0755 "${BIN}/aidypaint"
   install -m 0644 "$ROOT/packaging/aidypaint/aidypaint.desktop" "${SHARE}/applications/aidypaint.desktop"
+  install -m 0644 "$ROOT/packaging/aidypaint/aidypaint-visor.desktop" "${SHARE}/applications/aidypaint-visor.desktop"
+  visor_predeterminado
   install_icons "${SHARE}"
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f "${SHARE}/icons/hicolor" >/dev/null 2>&1 || true
@@ -66,6 +73,9 @@ sudo install -m 0755 "$ROOT/packaging/aidypaint/aidypaint-wrapper" /usr/local/bi
 sudo install -m 0644 "$ROOT/packaging/aidypaint/aidypaint.desktop" /usr/share/applications/aidypaint.desktop
 install -d "${HOME}/.local/share/applications"
 install -m 0644 "$ROOT/packaging/aidypaint/aidypaint.desktop" "${HOME}/.local/share/applications/aidypaint.desktop"
+sudo install -m 0644 "$ROOT/packaging/aidypaint/aidypaint-visor.desktop" /usr/share/applications/aidypaint-visor.desktop
+install -m 0644 "$ROOT/packaging/aidypaint/aidypaint-visor.desktop" "${HOME}/.local/share/applications/aidypaint-visor.desktop"
+visor_predeterminado
 
 for icon_size in 16 24 32 48 64 128 256 512; do
   if [[ -f "$ROOT/packaging/aidypaint/icons/aidypaint-${icon_size}.png" ]]; then

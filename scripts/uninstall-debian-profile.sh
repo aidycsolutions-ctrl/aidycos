@@ -383,6 +383,26 @@ clear_explorer_mime() {
   fi
 }
 
+clear_viewer_mime() {
+  local user_mime system_mime
+  user_mime="${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list"
+  system_mime="$(sys /etc/xdg/mimeapps.list)"
+  if [[ -f "${user_mime}" ]] && grep -q '^image/.*=aidypaint-visor\.desktop$' "${user_mime}"; then
+    if [[ "${DRY_RUN}" == 1 ]]; then
+      echo "[dry-run] quitar el visor de imágenes de ${user_mime}"
+    else
+      sed -i '/^image\/.*=aidypaint-visor\.desktop$/d' "${user_mime}"
+    fi
+  fi
+  if [[ -f "${system_mime}" ]] && grep -q '^image/.*=aidypaint-visor\.desktop$' "${system_mime}"; then
+    if [[ "${DRY_RUN}" == 1 ]]; then
+      echo "[dry-run] quitar el visor de imágenes de ${system_mime}"
+    else
+      run_root sed -i '/^image\/.*=aidypaint-visor\.desktop$/d' "${system_mime}"
+    fi
+  fi
+}
+
 remove_system_binaries() {
   local path
   for path in \
@@ -418,6 +438,7 @@ remove_system_binaries() {
   remove_path "$(sys /usr/share/applications/aidycalc.desktop)"
   remove_path "$(sys /usr/share/applications/aidyreloj.desktop)"
   remove_path "$(sys /usr/share/applications/aidypaint.desktop)"
+  remove_path "$(sys /usr/share/applications/aidypaint-visor.desktop)"
   remove_path "$(sys /usr/share/applications/aidycexplorer.desktop)"
   remove_path "$(sys /usr/share/pixmaps/aidyc.png)"
   remove_path "$(sys /usr/share/pixmaps/aidychat.png)"
@@ -609,6 +630,7 @@ remove_user_bits() {
     aidycalc.desktop \
     aidyreloj.desktop \
     aidypaint.desktop \
+    aidypaint-visor.desktop \
     aidycexplorer.desktop \
     aidylink.desktop
   do
@@ -796,6 +818,7 @@ restore_sddm_and_pam
 restore_boot
 restore_network
 clear_explorer_mime
+clear_viewer_mime
 remove_system_binaries
 restore_or_remove_jugoo
 restore_hyprland_user

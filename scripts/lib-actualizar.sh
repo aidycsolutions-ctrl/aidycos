@@ -16,6 +16,7 @@ AIDYCOS_APT_PERFIL=(
   gstreamer1.0-nice gstreamer1.0-gtk3 gstreamer1.0-plugins-good
   gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio gstreamer1.0-libav
   gh python3-gi gir1.2-gtk-3.0 libnotify-bin python3-cairo sound-theme-freedesktop
+  libarchive-tools 7zip
 )
 # Estos salen de trixie-backports, junto con Hyprland.
 AIDYCOS_APT_BACKPORTS=(
