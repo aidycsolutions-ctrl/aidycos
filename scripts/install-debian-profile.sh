@@ -1245,9 +1245,13 @@ install_aidylink() {
   apt_install_missing gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
     gir1.2-gst-plugins-bad-1.0 gstreamer1.0-nice gstreamer1.0-gtk3 \
     gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
+  # adb instala AidyC_launcher en los celulares desde AidyChat.
+  apt_install_missing adb python3-qrcode \
+    || echo "Aviso: sin adb, AidyChat no podrá instalar AidyC en un celular." >&2
   sudo install -d -m 0755 "${aidylink_dir}/aidylink" /usr/local/bin /usr/share/applications
   sudo install -m 0644 "${ROOT}/packaging/aidylink/aidylink/"*.py "${aidylink_dir}/aidylink/"
   sudo install -m 0644 "${ROOT}/packaging/aidylink/README.md" "${aidylink_dir}/README.md"
+  sudo install -D -m 0644 "${ROOT}/packaging/aidylink/launcher/AidyC_launcher.apk" "${aidylink_dir}/launcher/AidyC_launcher.apk"
   sudo install -m 0755 "${ROOT}/packaging/aidylink/aidylink-wrapper" /usr/local/bin/aidylink
   sudo install -m 0644 "${desktop_entry}" /usr/share/applications/aidychat.desktop
   # Un solo acceso en el menú: AidyChat. Quitar el .desktop viejo "AidyLink".

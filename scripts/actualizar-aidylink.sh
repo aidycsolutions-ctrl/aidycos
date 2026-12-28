@@ -16,7 +16,13 @@ if ((${#missing_call_packages[@]})); then
   sudo apt-get install -y --no-install-recommends "${missing_call_packages[@]}" \
     || echo "Aviso: no se instalaron ${missing_call_packages[*]}; las llamadas de AidyChat no funcionarán." >&2
 fi
+# adb instala AidyC_launcher en los celulares desde AidyChat.
+if ! command -v adb >/dev/null 2>&1; then
+  sudo apt-get install -y --no-install-recommends adb \
+    || echo "Aviso: sin adb, AidyChat no podrá instalar AidyC en un celular." >&2
+fi
 sudo install -d -m 0755 /opt/aidyc/aidylink/aidylink
+sudo install -D -m 0644 "$ROOT/packaging/aidylink/launcher/AidyC_launcher.apk" /opt/aidyc/aidylink/launcher/AidyC_launcher.apk
 sudo install -m 0644 "$ROOT/packaging/aidylink/aidylink/"*.py /opt/aidyc/aidylink/aidylink/
 sudo install -m 0644 "$ROOT/packaging/aidylink/README.md" /opt/aidyc/aidylink/README.md
 sudo install -D -m 0644 "$ROOT/packaging/aidylink/aidylink.service" /usr/lib/systemd/user/aidylink.service

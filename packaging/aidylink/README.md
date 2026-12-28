@@ -35,6 +35,18 @@ aidylink phones --forget ID   # quitarle el acceso a uno
 Las imágenes del chat se ven en miniatura en el PC, en el aviso y en el teléfono
 (`/media/<id>?mini=1`). Se hacen una vez (`thumbs.py`) y quedan en `~/.cache/aidylink/thumbs`.
 
+### Instalar AidyC_launcher en un celular
+
+AidyChat → ajustes → **Instalar AidyC en un celular**. En el celular: Depuración inalámbrica →
+Vincular dispositivo con código QR. El PC lo empareja, instala o actualiza el launcher y lo abre.
+Con cable, o si ya estaba vinculado, aparece en la misma ventana sin escanear nada.
+
+- `launcher_install.py` habla con `adb`; `launcher_dialog.py` es la ventana.
+- La app va en `launcher/AidyC_launcher.apk`: es la versión `completa` del proyecto AidyC_launcher.
+  Para publicar otra, compílala con `assembleCompletaRelease`, cópiala ahí y firma siempre con la
+  misma clave; con otra, Android no deja actualizar. `AIDYC_LAUNCHER_APK=ruta` prueba una sin copiarla.
+- `adb` solo queda abierto mientras lo está la ventana, salvo que ya lo estuviera.
+
 El portapapeles solo se vigila con un teléfono conectado que lo haya activado, y no
 comparte lo que un gestor de contraseñas marque como secreto. Necesita `wl-clipboard`.
 

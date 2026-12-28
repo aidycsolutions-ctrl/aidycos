@@ -881,6 +881,7 @@ class AidylinkWindow(Gtk.Window):
         menu = Gtk.Menu()
         items = (
             ("Emparejar / código de grupo", self.open_pair_dialog),
+            ("Instalar AidyC en un celular", self.open_launcher_dialog),
             ("Ajustes de grupo local", self.open_group_dialog),
             ("Cuenta AidyC / AidyChat nube", self.open_cloud_dialog),
             ("Actualizar equipos", self._manual_refresh),
@@ -1641,6 +1642,16 @@ class AidylinkWindow(Gtk.Window):
             self._pair_enter_code()
         self.refresh_status()
         self.refresh_peers()
+
+    def open_launcher_dialog(self) -> None:
+        from .launcher_dialog import LauncherDialog
+
+        if self._launcher_dialog is None:
+            self._launcher_dialog = LauncherDialog(self, self._qr_image)
+            self._launcher_dialog.connect("destroy", lambda _d: setattr(self, "_launcher_dialog", None))
+        self._launcher_dialog.present()
+
+    _launcher_dialog = None
 
     def _qr_image(self, url: str, size: int = 220) -> Gtk.Widget | None:
         try:
