@@ -853,6 +853,10 @@ def choose_escpos_uri(
     An explicit URI wins. Otherwise a named thermal printer wins. If this PC
     has exactly one USB printer and it is not an office inkjet, that USB
     device is the cashier's ticket printer. Network office queues are ignored.
+
+    lpinfo also lists the queues this PC shares («Tickets @ <este-pc>»): those
+    are skipped, or the queue would send its jobs to itself. A printer plugged
+    into this PC wins over one shared by another PC.
     """
     chosen = str(explicit or "").strip()
     if chosen:
@@ -861,14 +865,22 @@ def choose_escpos_uri(
                 f"La URI «{chosen}» es un ejemplo. Usa la línea que imprime lpinfo -v."
             )
         return chosen
-    real = [uri.strip() for uri in uris if uri and str(uri).strip() and not is_placeholder_uri(uri)]
+    real = [
+        uri.strip()
+        for uri in uris
+        if uri
+        and str(uri).strip()
+        and not is_placeholder_uri(uri)
+        and (is_attached_uri(uri) or not points_to_this_pc(uri))
+    ]
     named = [
         uri
         for uri in real
         if _RECEIPT_NAME_RE.search(uri) and not _OFFICE_PRINTER_RE.search(uri)
     ]
-    if named:
-        return named[0]
+    attached = [uri for uri in named if is_attached_uri(uri)]
+    if attached:
+        return attached[0]
     usb = [
         uri
         for uri in real
@@ -876,7 +888,7 @@ def choose_escpos_uri(
     ]
     if auto_single_usb and len(usb) == 1:
         return usb[0]
-    return None
+    return named[0] if named else None
 
 
 def load_escpos_config(*paths: Path | str | None) -> EscposConfig:
@@ -1018,6 +1030,23 @@ def ensure_escpos_printer(
                 "Conecta la térmica y vuelve a aplicar el perfil, o escribe su URI en "
                 "~/.local/share/aidycos/escpos.json (device_uri)."
             ),
+        )
+    if (
+        not str(cfg.device_uri or "").strip()
+        and current is not None
+        and not is_attached_uri(uri)
+        and current.device_uri
+        and not is_placeholder_uri(current.device_uri)
+        and (is_attached_uri(current.device_uri) or not points_to_this_pc(current.device_uri))
+    ):
+        # Only another PC's queue was found: do not replace a working choice.
+        return EscposApplyResult(
+            queue=cfg.queue,
+            device_uri=current.device_uri,
+            applied=False,
+            default_set=False,
+            removed_placeholder=False,
+            message=f"La cola «{cfg.queue}» se conserva en {current.device_uri}.",
         )
     add_raw_printer(cfg.queue, uri)
     default_set = False

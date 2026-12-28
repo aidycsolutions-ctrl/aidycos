@@ -920,6 +920,8 @@ sudo install -D -m 0644 \
   /usr/local/libexec/aidycos/aidyc_install.py
 sudo install -m 0755 "${ROOT}/scripts/aidycos-onlyoffice" /usr/local/bin/aidycos-onlyoffice
 sudo install -m 0755 "${ROOT}/scripts/aidycos-cajon" /usr/local/bin/aidycos-cajon
+# Solo se instala: en la caja se activa a mano (sudo aidycos-termica-rapida activar).
+sudo install -m 0755 "${ROOT}/scripts/aidycos-termica-rapida" /usr/local/bin/aidycos-termica-rapida
 install -D -m 0755 "${ROOT}/scripts/aidycos-cajon" "${HOME}/.local/bin/aidycos-cajon"
 # Pone al día la barra cuando su checkout no aceptó Jugoo de GitHub solo.
 install -D -m 0755 "${ROOT}/scripts/aidycos-jugoo-al-dia" "${HOME}/.local/bin/aidycos-jugoo-al-dia"

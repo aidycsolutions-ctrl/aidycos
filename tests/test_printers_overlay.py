@@ -572,6 +572,53 @@ class EscposQueueTests(unittest.TestCase):
             service.choose_escpos_uri(("usb://Hewlett-Packard/DeskJet",))
         )
 
+    def test_choose_never_picks_a_queue_of_this_pc(self) -> None:
+        service = _load_service()
+        original = service.socket.gethostname
+        service.socket.gethostname = lambda: "AidyCSO"
+        self.addCleanup(setattr, service.socket, "gethostname", original)
+        own = "dnssd://Tickets%20%40%20AidyCSO._ipp._tcp.local/cups?uuid=1"
+        other = "dnssd://Tickets%20%40%20CANDYCAJERO1._ipp._tcp.local/cups?uuid=2"
+        usb = "usb://YICHIP3121/POS-58%20Printer?serial=B1"
+        self.assertIsNone(service.choose_escpos_uri((own,)))
+        self.assertEqual(service.choose_escpos_uri((own, other)), other)
+        self.assertEqual(service.choose_escpos_uri((own, other, usb)), usb)
+
+    def test_ensure_keeps_a_working_remote_queue_and_repairs_a_loop(self) -> None:
+        service = _load_service()
+        original = service.socket.gethostname
+        service.socket.gethostname = lambda: "AidyCSO"
+        self.addCleanup(setattr, service.socket, "gethostname", original)
+        own = "dnssd://Tickets%20%40%20AidyCSO._ipp._tcp.local/cups?uuid=1"
+        other = "dnssd://XPRINTER%20%40%20CANDYCAJERO1._ipp._tcp.local/cups?uuid=2"
+        remote = "ipp://CANDYCAJERO1.local:631/printers/Tickets"
+        added: list[str] = []
+        service.add_raw_printer = lambda _name, uri: added.append(uri)
+        service.set_default_printer = lambda _name: None
+
+        def ensure(current: str):
+            service.list_printers = lambda: service.PrintersSnapshot(
+                printers=(
+                    service.PrinterInfo(
+                        name="Tickets",
+                        enabled=True,
+                        accepting=True,
+                        is_default=True,
+                        state_text="idle",
+                        device_uri=current,
+                    ),
+                ),
+                default_name="Tickets",
+            )
+            return service.ensure_escpos_printer(
+                service.EscposConfig(), device_uris=(own, other)
+            )
+
+        self.assertFalse(ensure(remote).applied)
+        self.assertEqual(added, [])
+        self.assertTrue(ensure(own).applied)
+        self.assertEqual(added, [other])
+
     def test_choose_rejects_sample_uri(self) -> None:
         service = _load_service()
         with self.assertRaises(service.PrintersError):

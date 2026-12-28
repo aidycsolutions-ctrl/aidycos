@@ -438,6 +438,7 @@ remove_system_binaries() {
     /usr/local/bin/aidycexplorer \
     /usr/local/bin/aidycos-onlyoffice \
     /usr/local/bin/aidycos-cajon \
+    /usr/local/bin/aidycos-termica-rapida \
     /usr/local/bin/aidycos-aidyc-autostart \
     /usr/local/bin/aidycos-login-sound \
     /usr/local/bin/aidycos-voice-setup \
@@ -753,6 +754,7 @@ remove_misc_system() {
   :
   remove_path "$(sys /etc/udev/rules.d/99-xprinter-nosuspend.rules)"
   remove_path "$(sys /etc/modules-load.d/usblp.conf)"
+  remove_path "$(sys /usr/share/cups/usb/aidycos.usb-quirks)"
   if [[ -z "${SYSROOT}" && "${DRY_RUN}" != 1 ]]; then
     run_root udevadm control --reload-rules >/dev/null 2>&1 || true
     run_root udevadm trigger >/dev/null 2>&1 || true
