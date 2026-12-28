@@ -130,7 +130,9 @@ def _same_repo(url: str) -> bool:
 def is_hyprconfig_checkout() -> bool:
     if not (HYPR_DIR / ".git").exists():
         return False
-    origin = git("remote", "get-url", "origin", check=False)
+    # Not "remote get-url": it applies the insteadOf that lib-actualizar.sh sets to
+    # read from the download cache, and every update would clone from scratch.
+    origin = git("config", "--get", "remote.origin.url", check=False)
     return origin.returncode == 0 and _same_repo(origin.stdout)
 
 

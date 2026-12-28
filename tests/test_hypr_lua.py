@@ -192,6 +192,22 @@ class CompatTests(unittest.TestCase):
             self.assertEqual((hypr / "config" / "jugoo_juegos.lua").read_text(), "return { enabled = false }\n")
             self.assertTrue((hypr / "config" / "jugoo_monitores.lua").is_file())
 
+    def test_checkout_is_recognized_while_git_reads_the_download_cache(self) -> None:
+        # Actualizar redirige git a la caché con insteadOf; si el checkout no se
+        # reconoce, cada actualización lo aparta como copia y clona otra vez.
+        with tempfile.TemporaryDirectory() as tmp:
+            hypr = Path(tmp) / "hypr"
+            subprocess.run(["git", "init", "-q", str(hypr)], check=True)
+            subprocess.run(["git", "-C", str(hypr), "remote", "add", "origin", apply_hypr_config.HYPR_REPO], check=True)
+            redirect = {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": f"url.file://{tmp}/repos/hyprConfig.insteadOf",
+                "GIT_CONFIG_VALUE_0": apply_hypr_config.HYPR_REPO.removesuffix(".git"),
+            }
+            with unittest.mock.patch.object(apply_hypr_config, "HYPR_DIR", hypr), \
+                 unittest.mock.patch.dict("os.environ", redirect):
+                self.assertTrue(apply_hypr_config.is_hyprconfig_checkout())
+
     def test_symlinked_config_becomes_a_real_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
