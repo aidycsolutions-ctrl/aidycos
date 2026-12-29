@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Fast path for `jugoo action NAME…` (Super+Space, Super+R, Alt+F4…): when the
+# Fast path for `jugoo action NAME…` (Super+Space, Alt+F4…): when the
 # shell is already running, its GApplication exports every action on D-Bus, so
 # one gdbus call (a few ms) replaces starting Python and importing the whole
 # GTK shell (~0.5 s per key press) just to forward the action.

@@ -352,7 +352,6 @@ function M.final()
 
     -- Resto de la capa AidyCOS, solo en teclas libres.
     bind_free("SUPER + Space", jugoo("launcher"))
-    bind_free("SUPER + R", jugoo("app-wheel"))
     bind_free("SUPER + SHIFT + J", jugoo("restart"))
     -- Captura y grabación; con una grabación en marcha, cualquiera la detiene.
     bind_free("Print", exec(HOME .. "/.local/bin/captura.sh"))
