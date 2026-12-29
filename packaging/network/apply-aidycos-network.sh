@@ -290,6 +290,9 @@ ensure_wifi_autoconnect() {
   while IFS=: read -r _name uuid type; do
     [[ "${type}" == "802-11-wireless" ]] || continue
     [[ -n "${uuid}" ]] || continue
+    # The hotspot is left to the reclaim service, which keeps it manual: with
+    # autoconnect it takes the adapter and leaves the PC without Internet.
+    [[ "$(nmcli -g 802-11-wireless.mode connection show uuid "${uuid}" 2>/dev/null)" == ap ]] && continue
     # Modify by UUID; never dump secrets.
     nmcli connection modify uuid "${uuid}" connection.autoconnect yes >/dev/null 2>&1 || true
   done < <(nmcli -t -f NAME,UUID,TYPE connection show 2>/dev/null)

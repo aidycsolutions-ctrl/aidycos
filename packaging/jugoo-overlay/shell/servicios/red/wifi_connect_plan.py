@@ -63,6 +63,32 @@ def plan_wifi_connect_commands(
     return commands, ignore_failures
 
 
+def plan_wifi_restore_commands(
+    *,
+    ssid: str,
+    interface: str,
+    previous_connection: str = "",
+    was_connected: bool = False,
+    previous_was_hotspot: bool = False,
+) -> tuple[list[list[str]], int]:
+    """Commands that undo the disconnect of a failed switch to ``ssid``.
+
+    `nmcli device disconnect` blocks autoconnect on the device, and a join that
+    fails before activating never lifts it: the PC would stay offline. The
+    hotspot is never brought back, since it would keep the PC off the Internet.
+    """
+    previous = (previous_connection or "").strip()
+    if not was_connected or not previous or previous == ssid:
+        return [], 0
+    commands = [["device", "set", interface, "autoconnect", "yes"]]
+    if previous_was_hotspot:
+        return commands, 0
+    commands.append(
+        ["--wait", "30", "connection", "up", "id", previous, "ifname", interface]
+    )
+    return commands, 1
+
+
 def access_point_counts_as_saved(
     *,
     ssid: str,

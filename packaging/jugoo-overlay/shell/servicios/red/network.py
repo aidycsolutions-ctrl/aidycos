@@ -31,7 +31,11 @@ from ...models import (
     WifiCredentials,
     WifiHotspotCapabilities,
 )
-from .wifi_connect_plan import access_point_counts_as_saved, plan_wifi_connect_commands
+from .wifi_connect_plan import (
+    access_point_counts_as_saved,
+    plan_wifi_connect_commands,
+    plan_wifi_restore_commands,
+)
 from .network_hotspot import (
     HOTSPOT_PSK_MIN_LENGTH,
     NM_802_11_MODE_AP,
@@ -1218,6 +1222,8 @@ class NetworkService:
         self._wifi_scan_pending = False
         self._wifi_connection_target = ""
         self._wifi_connection_error = ""
+        # Bumped by every user action on the Wi-Fi, so a slow nmcli result cannot undo it.
+        self._wifi_attempt = 0
         self._wifi_connection_timeout_source_id = 0
         self._hotspot_pending_enable = False
         self._hotspot_last_error_status = ""
@@ -1291,6 +1297,8 @@ class NetworkService:
             self._schedule_refresh()
             return
         self._cancel_wifi_connection_timeout()
+        self._wifi_attempt += 1
+        attempt = self._wifi_attempt
         self._wifi_connection_target = ssid
         self._wifi_connection_error = ""
         self._schedule_refresh()
@@ -1304,16 +1312,37 @@ class NetworkService:
             current_ssid=wifi.connection_name or "",
             currently_connected=bool(wifi.connected),
         )
+        restore, restore_ignore = plan_wifi_restore_commands(
+            ssid=ssid,
+            interface=wifi.interface,
+            previous_connection=wifi.connection_name or "",
+            was_connected=bool(wifi.connected),
+            previous_was_hotspot=self._snapshot.hotspot.active,
+        )
 
         def done(ok: bool, _stdout: str, stderr: str) -> None:
-            if self._wifi_connection_target != ssid:
+            # Not the target: a refresh clears it while the old network is still up.
+            if self._wifi_attempt != attempt:
                 return
             if ok:
                 self._wifi_connection_target = ""
                 self._wifi_connection_error = ""
                 self._schedule_connectivity_followup(trigger="wifi-connect")
             else:
-                self._wifi_connection_error = nmcli_wifi_error_message(ssid, stderr)
+                error = nmcli_wifi_error_message(ssid, stderr)
+                self._wifi_connection_error = error
+                if restore:
+                    # The panel needs the target once, to ask for the password again.
+                    # Then drop it, or reconnecting would wipe the error text.
+                    self._wifi_connection_target = ssid
+                    self._refresh_snapshot(emit=True, force_connectivity_check=False)
+                    self._wifi_connection_target = ""
+                    self._wifi_connection_error = error
+                    run_nmcli_chain(
+                        restore,
+                        lambda *_args: self._schedule_refresh(),
+                        ignore_failures=restore_ignore,
+                    )
             self._schedule_refresh()
 
         run_nmcli_chain(commands, done, ignore_failures=ignore_failures)
@@ -1323,6 +1352,7 @@ class NetworkService:
         if wifi is None or not wifi.interface:
             return
         self._cancel_wifi_connection_timeout()
+        self._wifi_attempt += 1
         self._wifi_connection_target = ""
         self._wifi_connection_error = ""
         run_nmcli_chain(
@@ -1408,6 +1438,8 @@ class NetworkService:
     def _set_wireless_enabled_idle(self, enabled: bool) -> bool:
         if self._bus is None or self._nm_proxy is None:
             return False
+        if not enabled:
+            self._wifi_attempt += 1
         try:
             self._bus.call_sync(
                 NM_BUS_NAME,
@@ -1551,6 +1583,7 @@ class NetworkService:
         band: str,
     ) -> bool:
         if enabled:
+            self._wifi_attempt += 1
             self._hotspot_pending_enable = True
             self._hotspot_activate_delays = list(NETWORK_WIFI_SCAN_FOLLOWUP_DELAYS_MS)
             self._clear_hotspot_error()

@@ -51,11 +51,28 @@ claim_wifi_devices() {
   done < <(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null | awk -F: '$2=="wifi"{print}')
 }
 
+# The hotspot (mode=ap) must never start by itself: it takes the Wi-Fi adapter
+# and leaves the PC without Internet. Older versions of this script turned its
+# autoconnect on; undo that, and stop it if that is why it is running now.
+keep_hotspot_manual() {
+  local uuid="$1"
+  [[ "$(LC_ALL=C nmcli -g connection.autoconnect connection show uuid "${uuid}" 2>/dev/null)" == yes ]] || return 0
+  nmcli connection modify uuid "${uuid}" connection.autoconnect no >/dev/null 2>&1 || return 0
+  log "hotspot ${uuid}: autoconnect off"
+  if nmcli -t -f UUID connection show --active 2>/dev/null | grep -Fxq "${uuid}"; then
+    nmcli connection down uuid "${uuid}" >/dev/null 2>&1 || true
+  fi
+}
+
 ensure_wifi_autoconnect() {
   local uuid type
   while IFS=: read -r _name uuid type; do
     [[ "${type}" == "802-11-wireless" ]] || continue
     [[ -n "${uuid}" ]] || continue
+    if [[ "$(nmcli -g 802-11-wireless.mode connection show uuid "${uuid}" 2>/dev/null)" == ap ]]; then
+      keep_hotspot_manual "${uuid}"
+      continue
+    fi
     nmcli connection modify uuid "${uuid}" connection.autoconnect yes >/dev/null 2>&1 || true
   done < <(nmcli -t -f NAME,UUID,TYPE connection show 2>/dev/null)
 }

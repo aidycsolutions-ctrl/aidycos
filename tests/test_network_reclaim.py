@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import os
 import re
 import stat
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -80,6 +83,62 @@ class NetworkReclaimTests(unittest.TestCase):
         create_fn = text[create_fn_start:create_fn_end]
         self.assertIn('[[ -z "${psk}" ]]', create_fn)
         self.assertIn("return 0", create_fn)
+
+    def _run_autoconnect(self, script: Path, *, hotspot_autoconnect: str) -> list[str]:
+        """Run the script's ensure_wifi_autoconnect against a fake nmcli; return its writes."""
+        text = script.read_text(encoding="utf-8")
+        functions = "\n".join(
+            match.group(0)
+            for match in re.finditer(r"^[a-z_]+\(\) \{\n.*?^\}\n", text, re.M | re.S)
+            if match.group(0).startswith(("log()", "keep_hotspot", "ensure_wifi_auto"))
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            calls = Path(temp) / "calls"
+            calls.touch()
+            nmcli = Path(temp) / "nmcli"
+            nmcli.write_text(
+                "#!/bin/bash\n"
+                'case "$*" in\n'
+                "  '-t -f NAME,UUID,TYPE connection show')\n"
+                "    printf 'Shell Hotspot:u-ap:802-11-wireless\\nCasa:u-casa:802-11-wireless\\nlo:u-lo:loopback\\n' ;;\n"
+                "  '-t -f UUID connection show --active') echo u-ap ;;\n"
+                "  '-g 802-11-wireless.mode connection show uuid u-ap') echo ap ;;\n"
+                "  '-g 802-11-wireless.mode connection show uuid u-casa') echo infrastructure ;;\n"
+                f"  '-g connection.autoconnect connection show uuid u-ap') echo {hotspot_autoconnect} ;;\n"
+                f"  *) echo \"$*\" >>'{calls}' ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            nmcli.chmod(0o755)
+            subprocess.run(
+                ["bash", "-c", "set -euo pipefail\nlogger() { :; }\n" + functions + "\nensure_wifi_autoconnect"],
+                env={**os.environ, "PATH": f"{temp}:{os.environ['PATH']}"},
+                check=True,
+                timeout=20,
+            )
+            return calls.read_text(encoding="utf-8").splitlines()
+
+    CLIENT_ON = "connection modify uuid u-casa connection.autoconnect yes"
+
+    def test_reclaim_repairs_and_stops_a_hotspot_left_on_autoconnect(self) -> None:
+        self.assertEqual(
+            self._run_autoconnect(RECLAIM, hotspot_autoconnect="yes"),
+            [
+                "connection modify uuid u-ap connection.autoconnect no",
+                "connection down uuid u-ap",
+                self.CLIENT_ON,
+            ],
+        )
+
+    def test_reclaim_leaves_a_hotspot_the_user_started_alone(self) -> None:
+        self.assertEqual(
+            self._run_autoconnect(RECLAIM, hotspot_autoconnect="no"), [self.CLIENT_ON]
+        )
+
+    def test_apply_never_turns_on_hotspot_autoconnect(self) -> None:
+        self.assertEqual(
+            self._run_autoconnect(APPLY, hotspot_autoconnect="yes"), [self.CLIENT_ON]
+        )
 
 
 if __name__ == "__main__":
