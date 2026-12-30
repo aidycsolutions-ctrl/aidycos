@@ -51,4 +51,7 @@ command -v tar >/dev/null || {
 
 curl -fL --retry 3 "${REPO}/archive/refs/heads/main.tar.gz" -o "${TMP_DIR}/aidycos.tar.gz"
 tar -xzf "${TMP_DIR}/aidycos.tar.gz" --strip-components=1 -C "${TMP_DIR}"
+# mktemp deja la carpeta en 0700. Lanzado como root, el perfil sigue como el
+# usuario normal, que tiene que poder leerla: el perfil se la entrega.
+export AIDYCOS_BOOTSTRAP_DIR="${TMP_DIR}"
 bash "${TMP_DIR}/scripts/install-debian-profile.sh" "$@"

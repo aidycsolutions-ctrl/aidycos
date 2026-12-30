@@ -151,6 +151,12 @@ aidycos_bootstrap_from_root() {
     echo "No se pudo resolver el HOME de «${target}»." >&2
     exit 1
   fi
+  # Solo la descarga temporal de install.sh; un checkout no cambia de dueño.
+  if [[ -n "${AIDYCOS_BOOTSTRAP_DIR:-}" && "${ROOT}" == "${AIDYCOS_BOOTSTRAP_DIR}" ]]; then
+    chown -R "${target}:" "${ROOT}"
+  fi
+  # /root no es legible para el usuario: que no herede esa carpeta de trabajo.
+  cd "${home_dir}"
   echo "Continuando la instalación como «${target}»…"
   exec runuser -u "${target}" -- \
     env HOME="${home_dir}" USER="${target}" LOGNAME="${target}" \
