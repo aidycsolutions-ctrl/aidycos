@@ -13,7 +13,7 @@ AIDYCOS_APT_PERFIL=(
   adwaita-icon-theme hicolor-icon-theme adwaita-icon-theme-legacy
   librsvg2-common gvfs-fuse python3-gi-cairo swaybg bluez rfkill xdg-user-dirs
   gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0
-  gstreamer1.0-nice gstreamer1.0-gtk3 gstreamer1.0-plugins-good
+  gstreamer1.0-nice gstreamer1.0-plugins-base gstreamer1.0-gtk3 gstreamer1.0-plugins-good
   gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio gstreamer1.0-libav
   gh python3-gi gir1.2-gtk-3.0 libnotify-bin python3-cairo sound-theme-freedesktop
   libarchive-tools 7zip adb python3-qrcode
@@ -153,16 +153,13 @@ _aidycos_git_redirect() {
   export GIT_CONFIG_COUNT=$((n + 1))
 }
 
-# git lee Jugoo, AidyCExplorer, AidyCPaint e hyprConfig de las copias ya
+# git lee Jugoo, AidyCPaint e hyprConfig de las copias ya
 # descargadas, sin cambiar las direcciones guardadas en cada checkout. Solo vale
 # para este proceso.
 aidycos_usar_copias() {
   local repos="$1/repos" hypr="${AIDYCOS_HYPR_REPO:-https://github.com/CarlosJGO/hyprConfig.git}"
   hypr="${hypr%.git}"
   _aidycos_git_redirect "${repos}/jugoo" https://github.com/aidycsolutions-ctrl/jugoo
-  if [[ -d "${repos}/aidycexplorer.git" ]]; then
-    _aidycos_git_redirect "${repos}/aidycexplorer" https://github.com/aidycsolutions-ctrl/aidycexplorer
-  fi
   if [[ -d "${repos}/aidypaint.git" ]]; then
     _aidycos_git_redirect "${repos}/aidypaint" https://github.com/aidycsolutions-ctrl/aidypaint
   fi

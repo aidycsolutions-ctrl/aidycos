@@ -1428,120 +1428,76 @@ install_aidyshare() {
 }
 install_aidyshare
 
-# AidyCExplorer vive en su propio repositorio, como Jugoo: se descarga de GitHub
-# (o de la copia preparada por aidycos-update) en cada instalación. Se fija la
-# v1.2.0, la última en Python: la 2.0 es un programa compilado en Rust y esta
-# función todavía no sabe instalarlo. Al adaptarla, cambiar también
-# preparar-actualizacion.sh y aidycos-update.
-# AIDYCOS_AIDYCEXPLORER_SOURCE usa un checkout local; AIDYCOS_AIDYCEXPLORER_REF otra rama.
-AIDYCEXPLORER_REPO=https://github.com/aidycsolutions-ctrl/aidycexplorer.git
+# shellcheck source=scripts/lib-aidycexplorer.sh
+source "${ROOT}/scripts/lib-aidycexplorer.sh"
 
 install_aidycexplorer() {
   local explorer_dir=/opt/aidyc/aidycexplorer
   local desktop_dir="${HOME}/.local/share/applications"
-  local ref="${AIDYCOS_AIDYCEXPLORER_REF:-v1.2.0}"
   local stamp_file="${XDG_DATA_HOME:-${HOME}/.local/share}/aidycos/aidycexplorer-commit"
-  local staging="" src commit
-  local icon_size
-  if [[ -n "${AIDYCOS_AIDYCEXPLORER_SOURCE:-}" ]]; then
-    src="$(cd "${AIDYCOS_AIDYCEXPLORER_SOURCE}" 2>/dev/null && pwd -P)" || src=""
-    if [[ ! -f "${src}/aidycexplorer/__main__.py" ]]; then
-      echo "AIDYCOS_AIDYCEXPLORER_SOURCE no es una copia de AidyCExplorer: ${AIDYCOS_AIDYCEXPLORER_SOURCE}" >&2
-      return 1
+  local staging src icon_size
+  staging="$(mktemp -d "${TMPDIR:-/tmp}/aidycos-aidycexplorer.XXXXXX")"
+  # Sin red no se cae todo el perfil: se queda el explorador instalado y, como
+  # el sello no cambia, aidycos-update lo vuelve a ofrecer.
+  if ! aidycexplorer_obtener "${staging}/nuevo"; then
+    rm -rf "${staging}"
+    if [[ -x /usr/local/bin/aidycexplorer ]]; then
+      echo "Aviso: no se pudo obtener AidyCExplorer; se mantiene el instalado." >&2
+    else
+      echo "Aviso: no se pudo obtener AidyCExplorer; vuelve a aplicar el perfil con internet." >&2
     fi
-    echo "AidyCExplorer se instala desde ${src}."
-  else
-    staging="$(mktemp -d "${TMPDIR:-/tmp}/aidycos-aidycexplorer.XXXXXX")"
-    src="${staging}/aidycexplorer"
-    if ! git clone --quiet --depth 1 --branch "${ref}" "${AIDYCEXPLORER_REPO}" "${src}" 2>/dev/null; then
-      rm -rf "${src}"
-      if [[ "${ref}" == main ]] \
-        || ! git clone --quiet --depth 1 "${AIDYCEXPLORER_REPO}" "${src}"; then
-        rm -rf "${staging}"
-        if [[ -f "${explorer_dir}/aidycexplorer/__main__.py" ]]; then
-          echo "Aviso: no se pudo descargar AidyCExplorer de GitHub; se mantiene el instalado." >&2
-        else
-          echo "Aviso: no se pudo descargar AidyCExplorer de GitHub; vuelve a aplicar el perfil con internet." >&2
-        fi
-        return 0
-      fi
-      echo "No se encontró ${ref} de AidyCExplorer; se usa main." >&2
-    fi
-    # Antes de borrar nada: sin el código en Python la copia fallaría a medias.
-    if [[ ! -f "${src}/aidycexplorer/__main__.py" ]]; then
-      rm -rf "${staging}"
-      echo "Aviso: la versión descargada de AidyCExplorer no es compatible con este instalador; no se cambia el explorador." >&2
-      return 0
-    fi
+    return 0
   fi
-  commit="$(git -C "${src}" rev-parse HEAD 2>/dev/null || true)"
-  local desktop_entry="${src}/aidycexplorer.desktop"
-  if ! dpkg-query -W -f='${db:Status-Status}' python3-gi 2>/dev/null | grep -qx 'installed'; then
-    sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0
-  fi
-  # Reproductor integrado: GStreamer, su widget GTK y los códecs comunes.
-  apt_install_missing gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
+  src="${staging}/nuevo/programa"
+  # Reproductor integrado: GStreamer, su widget GTK y los códecs comunes. De
+  # aquí salen también las bibliotecas de GTK 3 y GStreamer del programa.
+  apt_install_missing gstreamer1.0-plugins-base \
     gstreamer1.0-gtk3 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
     gstreamer1.0-libav
   # Extraer comprimidos: bsdtar, y 7z para los que tienen contraseña.
   apt_install_missing libarchive-tools 7zip
-  # Sin restos de versiones anteriores: un módulo borrado arriba no debe quedar.
-  sudo rm -rf "${explorer_dir}/aidycexplorer"
-  sudo install -d -m 0755 "${explorer_dir}/aidycexplorer" /usr/local/bin /usr/share/applications /etc/xdg
-  sudo install -m 0644 "${src}/aidycexplorer/"*.py "${explorer_dir}/aidycexplorer/"
-  sudo install -m 0644 "${src}/README.md" "${explorer_dir}/README.md"
-  if [[ -f "${src}/aidycexplorer.png" ]]; then
-    sudo install -D -m 0644 "${src}/aidycexplorer.png" "${explorer_dir}/aidycexplorer.png"
-    sudo install -D -m 0644 "${src}/aidycexplorer.png" /usr/share/pixmaps/aidycexplorer.png
+  chmod 0755 "${src}/aidycexplorer"
+  # Antes de tocar el instalado: un programa que no arranca dejaría sin explorador.
+  if ! "${src}/aidycexplorer" --version >/dev/null; then
+    rm -rf "${staging}"
+    echo "Aviso: el AidyCExplorer descargado no arranca en este equipo; no se cambia el instalado." >&2
+    return 0
   fi
-  sudo install -m 0755 "${src}/aidycexplorer-wrapper" /usr/local/bin/aidycexplorer
-  sudo install -m 0644 "${desktop_entry}" /usr/share/applications/aidycexplorer.desktop
+  sudo install -d -m 0755 "${explorer_dir}" /usr/local/bin /usr/share/applications /etc/xdg
+  # install reemplaza el archivo: vale también con el explorador abierto.
+  sudo install -m 0755 "${src}/aidycexplorer" /usr/local/bin/aidycexplorer
+  # La versión 1.x, en Python.
+  sudo rm -rf "${explorer_dir}/aidycexplorer"
+  sudo install -m 0644 "${src}/README.md" "${explorer_dir}/README.md"
+  sudo install -m 0644 "${src}/aidycexplorer.png" "${explorer_dir}/aidycexplorer.png"
+  sudo install -D -m 0644 "${src}/aidycexplorer.png" /usr/share/pixmaps/aidycexplorer.png
+  sudo install -m 0644 "${src}/aidycexplorer.desktop" /usr/share/applications/aidycexplorer.desktop
+  install -d "${desktop_dir}" "${HOME}/.local/share/icons/hicolor" "${HOME}/.config"
+  install -m 0644 "${src}/aidycexplorer.desktop" "${desktop_dir}/aidycexplorer.desktop"
   for icon_size in 16 24 32 48 64 128 256 512; do
     if [[ -f "${src}/icons/aidycexplorer-${icon_size}.png" ]]; then
       sudo install -D -m 0644 \
         "${src}/icons/aidycexplorer-${icon_size}.png" \
         "/usr/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidycexplorer.png"
-    fi
-  done
-  install -d "${desktop_dir}" "${HOME}/.local/share/icons/hicolor" "${HOME}/.config"
-  install -m 0644 "${desktop_entry}" "${desktop_dir}/aidycexplorer.desktop"
-  for icon_size in 16 24 32 48 64 128 256 512; do
-    if [[ -f "${src}/icons/aidycexplorer-${icon_size}.png" ]]; then
       install -D -m 0644 \
         "${src}/icons/aidycexplorer-${icon_size}.png" \
         "${HOME}/.local/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidycexplorer.png"
     fi
   done
-  python3 - "${src}" "${HOME}/.config/mimeapps.list" <<'PY'
-import sys
-from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from aidycexplorer.mime import set_directory_handler
-
-set_directory_handler(Path(sys.argv[2]))
-PY
-  sudo python3 - "${src}" /etc/xdg/mimeapps.list <<'PY'
-import sys
-from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from aidycexplorer.mime import set_directory_handler
-
-set_directory_handler(Path(sys.argv[2]))
-PY
+  # Abre las carpetas: el propio programa escribe mimeapps.list.
+  env XDG_CONFIG_HOME="${HOME}/.config" /usr/local/bin/aidycexplorer --set-default
+  sudo env XDG_CONFIG_HOME=/etc/xdg /usr/local/bin/aidycexplorer --set-default
   refresh_icon_cache sudo /usr/share/icons/hicolor
   refresh_icon_cache user "${HOME}/.local/share/icons/hicolor"
   if command -v update-desktop-database >/dev/null 2>&1; then
     sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
     update-desktop-database "${desktop_dir}" >/dev/null 2>&1 || true
   fi
-  # aidycos-update compara este commit con GitHub para avisar de versiones nuevas.
-  if [[ -n "${commit}" ]]; then
-    mkdir -p "$(dirname "${stamp_file}")"
-    printf '%s\n' "${commit}" >"${stamp_file}"
+  # aidycos-update compara esta etiqueta con la última release para avisar.
+  if [[ -f "${staging}/nuevo/version" ]]; then
+    install -D -m 0644 "${staging}/nuevo/version" "${stamp_file}"
   fi
-  [[ -z "${staging}" ]] || rm -rf "${staging}"
+  rm -rf "${staging}"
   if [[ "${PROFILE_REFRESH}" != 1 ]]; then
     echo "AidyCExplorer instalado. Ábrelo desde el menú o con Super+E."
   fi

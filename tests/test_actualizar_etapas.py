@@ -187,6 +187,8 @@ out=""; prev=""
 for a in "$@"; do [[ "$prev" == -o ]] && out="$a"; prev="$a"; done
 if [[ "$*" == *api.github.com* ]]; then
   echo '{{"sha":"{SHA}","commit":{{"message":"nuevo","committer":{{"date":"2026-01-01T00:00:00Z"}}}}}}'
+elif [[ "$*" == *releases/latest* ]]; then
+  exit 22
 else
   echo "descarga" >>"{self.log}"
   [[ -f "{self.tar}" ]] || exit 22
