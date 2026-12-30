@@ -1428,15 +1428,18 @@ install_aidyshare() {
 }
 install_aidyshare
 
-# AidyCExplorer vive en su propio repositorio, como Jugoo: se descarga main de
-# GitHub (o la copia preparada por aidycos-update) en cada instalación.
+# AidyCExplorer vive en su propio repositorio, como Jugoo: se descarga de GitHub
+# (o de la copia preparada por aidycos-update) en cada instalación. Se fija la
+# v1.2.0, la última en Python: la 2.0 es un programa compilado en Rust y esta
+# función todavía no sabe instalarlo. Al adaptarla, cambiar también
+# preparar-actualizacion.sh y aidycos-update.
 # AIDYCOS_AIDYCEXPLORER_SOURCE usa un checkout local; AIDYCOS_AIDYCEXPLORER_REF otra rama.
 AIDYCEXPLORER_REPO=https://github.com/aidycsolutions-ctrl/aidycexplorer.git
 
 install_aidycexplorer() {
   local explorer_dir=/opt/aidyc/aidycexplorer
   local desktop_dir="${HOME}/.local/share/applications"
-  local ref="${AIDYCOS_AIDYCEXPLORER_REF:-main}"
+  local ref="${AIDYCOS_AIDYCEXPLORER_REF:-v1.2.0}"
   local stamp_file="${XDG_DATA_HOME:-${HOME}/.local/share}/aidycos/aidycexplorer-commit"
   local staging="" src commit
   local icon_size
@@ -1462,7 +1465,13 @@ install_aidycexplorer() {
         fi
         return 0
       fi
-      echo "No existe la rama ${ref} de AidyCExplorer; se usa main." >&2
+      echo "No se encontró ${ref} de AidyCExplorer; se usa main." >&2
+    fi
+    # Antes de borrar nada: sin el código en Python la copia fallaría a medias.
+    if [[ ! -f "${src}/aidycexplorer/__main__.py" ]]; then
+      rm -rf "${staging}"
+      echo "Aviso: la versión descargada de AidyCExplorer no es compatible con este instalador; no se cambia el explorador." >&2
+      return 0
     fi
   fi
   commit="$(git -C "${src}" rev-parse HEAD 2>/dev/null || true)"

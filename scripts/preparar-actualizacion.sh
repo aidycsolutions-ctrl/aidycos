@@ -12,7 +12,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/lib-actualizar.sh"
 CACHE="${1:-$(aidycos_cache_dir)}"
 JUGOO_REF="${AIDYCOS_JUGOO_REF:-main}"
-EXPLORER_REF="${AIDYCOS_AIDYCEXPLORER_REF:-main}"
+# Versión fija: ver install_aidycexplorer en install-debian-profile.sh.
+EXPLORER_REF="${AIDYCOS_AIDYCEXPLORER_REF:-v1.2.0}"
 HYPR_REPO="${AIDYCOS_HYPR_REPO:-https://github.com/CarlosJGO/hyprConfig.git}"
 HYPR_REF="${AIDYCOS_HYPR_REF:-main}"
 
