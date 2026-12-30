@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,6 +40,35 @@ class AidyCExplorerProfileTests(unittest.TestCase):
         self.assertIn('sudo rm -rf "${explorer_dir}/aidycexplorer"', body)
         self.assertIn("set_directory_handler", body)
         self.assertIn("\ninstall_aidycexplorer\n", installer)
+
+    def test_explorer_is_pinned_to_the_python_version(self) -> None:
+        # Los tres deben coincidir: descarga, aviso e instalación.
+        for name in ("install-debian-profile.sh", "preparar-actualizacion.sh", "aidycos-update"):
+            self.assertIn('"${AIDYCOS_AIDYCEXPLORER_REF:-v1.2.0}"', _read(name))
+
+    def test_incompatible_version_keeps_the_installed_explorer(self) -> None:
+        body = _function(_read("install-debian-profile.sh"), "install_aidycexplorer")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "rust"
+            log = Path(tmp) / "sudo.log"
+            repo.mkdir()
+            (repo / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "rust"], check=True)
+            script = (
+                "set -euo pipefail\n"
+                f'sudo() {{ echo "$*" >>"{log}"; }}\n'
+                f'AIDYCEXPLORER_REPO="file://{repo}"\n{body}\n}}\ninstall_aidycexplorer\n'
+            )
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith("AIDYCOS_AIDYCEXPLORER_")}
+            env.update(HOME=tmp, TMPDIR=tmp)
+            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("no se cambia el explorador", result.stderr)
+            self.assertFalse(log.exists())
 
     def test_update_downloads_and_offers_new_versions(self) -> None:
         prepare = _read("preparar-actualizacion.sh")
