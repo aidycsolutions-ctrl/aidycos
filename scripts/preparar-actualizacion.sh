@@ -12,6 +12,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/lib-actualizar.sh"
 CACHE="${1:-$(aidycos_cache_dir)}"
 JUGOO_REF="${AIDYCOS_JUGOO_REF:-main}"
+EXPLORER_REF="${AIDYCOS_AIDYCEXPLORER_REF:-main}"
 HYPR_REPO="${AIDYCOS_HYPR_REPO:-https://github.com/CarlosJGO/hyprConfig.git}"
 HYPR_REF="${AIDYCOS_HYPR_REF:-main}"
 
@@ -50,9 +51,13 @@ copiar_repo() {
   mv "${nuevo}" "${dest}"
 }
 
-avance 0.25 "Jugoo e Hyprland"
+avance 0.25 "Jugoo, Hyprland y AidyCExplorer"
 copiar_repo https://github.com/aidycsolutions-ctrl/jugoo.git "${JUGOO_REF}" "${CACHE}/repos/jugoo.git"
 copiar_repo "${HYPR_REPO}" "${HYPR_REF}" "${CACHE}/repos/hyprConfig.git"
+# Sin la copia, el perfil lo descarga al aplicar (o deja el instalado).
+copiar_repo https://github.com/aidycsolutions-ctrl/aidycexplorer.git "${EXPLORER_REF}" \
+  "${CACHE}/repos/aidycexplorer.git" \
+  || echo "Aviso: no se pudo descargar AidyCExplorer; se intentará al aplicar." >&2
 
 avance 0.45 "Herramienta aidycos"
 # python3-setuptools ya está en el perfil: así pip no descarga nada.

@@ -44,7 +44,7 @@ Vista previa del perfil AidyCOS para Debian 13:
   * Instalar AidyShip (commit/push GitHub con gh por usuario), icono de menú y atajo Super+G.
   * Instalar AidyShare (respaldo a AidyCShare del negocio con login AidyC).
   * Instalar Calculadora (aritmética, porcentajes, memoria, historial y científicas) y el atajo Super+K.
-  * Instalar AidyCExplorer como explorador de archivos (Super+E) y abrir las carpetas con él.
+  * Instalar AidyCExplorer (de su repositorio en GitHub) como explorador de archivos (Super+E) y abrir las carpetas con él.
   * Habilitar NetworkManager, UPower y BlueZ para Wi-Fi, batería y Bluetooth de Jugoo.
   * Migrar Wi-Fi de ifupdown (instalador Debian) a NetworkManager para que Jugoo no lo vea como LAN.
   * Instalar librsvg2-common para que los iconos symbolic SVG de Adwaita no salgan como rectángulos.
@@ -1421,11 +1421,45 @@ install_aidyshare() {
 }
 install_aidyshare
 
+# AidyCExplorer vive en su propio repositorio, como Jugoo: se descarga main de
+# GitHub (o la copia preparada por aidycos-update) en cada instalación.
+# AIDYCOS_AIDYCEXPLORER_SOURCE usa un checkout local; AIDYCOS_AIDYCEXPLORER_REF otra rama.
+AIDYCEXPLORER_REPO=https://github.com/aidycsolutions-ctrl/aidycexplorer.git
+
 install_aidycexplorer() {
   local explorer_dir=/opt/aidyc/aidycexplorer
   local desktop_dir="${HOME}/.local/share/applications"
-  local desktop_entry="${ROOT}/packaging/aidycexplorer/aidycexplorer.desktop"
+  local ref="${AIDYCOS_AIDYCEXPLORER_REF:-main}"
+  local stamp_file="${XDG_DATA_HOME:-${HOME}/.local/share}/aidycos/aidycexplorer-commit"
+  local staging="" src commit
   local icon_size
+  if [[ -n "${AIDYCOS_AIDYCEXPLORER_SOURCE:-}" ]]; then
+    src="$(cd "${AIDYCOS_AIDYCEXPLORER_SOURCE}" 2>/dev/null && pwd -P)" || src=""
+    if [[ ! -f "${src}/aidycexplorer/__main__.py" ]]; then
+      echo "AIDYCOS_AIDYCEXPLORER_SOURCE no es una copia de AidyCExplorer: ${AIDYCOS_AIDYCEXPLORER_SOURCE}" >&2
+      return 1
+    fi
+    echo "AidyCExplorer se instala desde ${src}."
+  else
+    staging="$(mktemp -d "${TMPDIR:-/tmp}/aidycos-aidycexplorer.XXXXXX")"
+    src="${staging}/aidycexplorer"
+    if ! git clone --quiet --depth 1 --branch "${ref}" "${AIDYCEXPLORER_REPO}" "${src}" 2>/dev/null; then
+      rm -rf "${src}"
+      if [[ "${ref}" == main ]] \
+        || ! git clone --quiet --depth 1 "${AIDYCEXPLORER_REPO}" "${src}"; then
+        rm -rf "${staging}"
+        if [[ -f "${explorer_dir}/aidycexplorer/__main__.py" ]]; then
+          echo "Aviso: no se pudo descargar AidyCExplorer de GitHub; se mantiene el instalado." >&2
+        else
+          echo "Aviso: no se pudo descargar AidyCExplorer de GitHub; vuelve a aplicar el perfil con internet." >&2
+        fi
+        return 0
+      fi
+      echo "No existe la rama ${ref} de AidyCExplorer; se usa main." >&2
+    fi
+  fi
+  commit="$(git -C "${src}" rev-parse HEAD 2>/dev/null || true)"
+  local desktop_entry="${src}/aidycexplorer.desktop"
   if ! dpkg-query -W -f='${db:Status-Status}' python3-gi 2>/dev/null | grep -qx 'installed'; then
     sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0
   fi
@@ -1435,45 +1469,47 @@ install_aidycexplorer() {
     gstreamer1.0-libav
   # Extraer comprimidos: bsdtar, y 7z para los que tienen contraseña.
   apt_install_missing libarchive-tools 7zip
+  # Sin restos de versiones anteriores: un módulo borrado arriba no debe quedar.
+  sudo rm -rf "${explorer_dir}/aidycexplorer"
   sudo install -d -m 0755 "${explorer_dir}/aidycexplorer" /usr/local/bin /usr/share/applications /etc/xdg
-  sudo install -m 0644 "${ROOT}/packaging/aidycexplorer/aidycexplorer/"*.py "${explorer_dir}/aidycexplorer/"
-  sudo install -m 0644 "${ROOT}/packaging/aidycexplorer/README.md" "${explorer_dir}/README.md"
-  if [[ -f "${ROOT}/packaging/aidycexplorer/aidycexplorer.png" ]]; then
-    sudo install -D -m 0644 "${ROOT}/packaging/aidycexplorer/aidycexplorer.png" "${explorer_dir}/aidycexplorer.png"
-    sudo install -D -m 0644 "${ROOT}/packaging/aidycexplorer/aidycexplorer.png" /usr/share/pixmaps/aidycexplorer.png
+  sudo install -m 0644 "${src}/aidycexplorer/"*.py "${explorer_dir}/aidycexplorer/"
+  sudo install -m 0644 "${src}/README.md" "${explorer_dir}/README.md"
+  if [[ -f "${src}/aidycexplorer.png" ]]; then
+    sudo install -D -m 0644 "${src}/aidycexplorer.png" "${explorer_dir}/aidycexplorer.png"
+    sudo install -D -m 0644 "${src}/aidycexplorer.png" /usr/share/pixmaps/aidycexplorer.png
   fi
-  sudo install -m 0755 "${ROOT}/packaging/aidycexplorer/aidycexplorer-wrapper" /usr/local/bin/aidycexplorer
+  sudo install -m 0755 "${src}/aidycexplorer-wrapper" /usr/local/bin/aidycexplorer
   sudo install -m 0644 "${desktop_entry}" /usr/share/applications/aidycexplorer.desktop
   for icon_size in 16 24 32 48 64 128 256 512; do
-    if [[ -f "${ROOT}/packaging/aidycexplorer/icons/aidycexplorer-${icon_size}.png" ]]; then
+    if [[ -f "${src}/icons/aidycexplorer-${icon_size}.png" ]]; then
       sudo install -D -m 0644 \
-        "${ROOT}/packaging/aidycexplorer/icons/aidycexplorer-${icon_size}.png" \
+        "${src}/icons/aidycexplorer-${icon_size}.png" \
         "/usr/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidycexplorer.png"
     fi
   done
   install -d "${desktop_dir}" "${HOME}/.local/share/icons/hicolor" "${HOME}/.config"
   install -m 0644 "${desktop_entry}" "${desktop_dir}/aidycexplorer.desktop"
   for icon_size in 16 24 32 48 64 128 256 512; do
-    if [[ -f "${ROOT}/packaging/aidycexplorer/icons/aidycexplorer-${icon_size}.png" ]]; then
+    if [[ -f "${src}/icons/aidycexplorer-${icon_size}.png" ]]; then
       install -D -m 0644 \
-        "${ROOT}/packaging/aidycexplorer/icons/aidycexplorer-${icon_size}.png" \
+        "${src}/icons/aidycexplorer-${icon_size}.png" \
         "${HOME}/.local/share/icons/hicolor/${icon_size}x${icon_size}/apps/aidycexplorer.png"
     fi
   done
-  python3 - "${ROOT}" "${HOME}/.config/mimeapps.list" <<'PY'
+  python3 - "${src}" "${HOME}/.config/mimeapps.list" <<'PY'
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(sys.argv[1]) / "packaging" / "aidycexplorer"))
+sys.path.insert(0, sys.argv[1])
 from aidycexplorer.mime import set_directory_handler
 
 set_directory_handler(Path(sys.argv[2]))
 PY
-  sudo python3 - "${ROOT}" /etc/xdg/mimeapps.list <<'PY'
+  sudo python3 - "${src}" /etc/xdg/mimeapps.list <<'PY'
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(sys.argv[1]) / "packaging" / "aidycexplorer"))
+sys.path.insert(0, sys.argv[1])
 from aidycexplorer.mime import set_directory_handler
 
 set_directory_handler(Path(sys.argv[2]))
@@ -1484,6 +1520,12 @@ PY
     sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
     update-desktop-database "${desktop_dir}" >/dev/null 2>&1 || true
   fi
+  # aidycos-update compara este commit con GitHub para avisar de versiones nuevas.
+  if [[ -n "${commit}" ]]; then
+    mkdir -p "$(dirname "${stamp_file}")"
+    printf '%s\n' "${commit}" >"${stamp_file}"
+  fi
+  [[ -z "${staging}" ]] || rm -rf "${staging}"
   if [[ "${PROFILE_REFRESH}" != 1 ]]; then
     echo "AidyCExplorer instalado. Ábrelo desde el menú o con Super+E."
   fi
