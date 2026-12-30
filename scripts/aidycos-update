@@ -19,10 +19,9 @@ AIDYPAINT_STAMP="${DATA_HOME}/aidycos/aidypaint-commit"
 # Last GitHub answer, read by Configuración to say whether this PC is current.
 UPDATE_STATE="${DATA_HOME}/aidycos/update-state.json"
 JUGOO_SOURCE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
-# AidyCExplorer también vive aparte; el perfil deja aquí el commit instalado.
+# AidyCExplorer también vive aparte; el perfil deja aquí la release instalada
+# (hasta la 1.2.0 era un commit: por eso el nombre del archivo).
 EXPLORER_REPO="aidycsolutions-ctrl/aidycexplorer"
-# Fijado a una etiqueta: no es una rama, así que no se avisa de versiones nuevas.
-EXPLORER_REF="${AIDYCOS_AIDYCEXPLORER_REF:-v1.2.0}"
 EXPLORER_STAMP="${DATA_HOME}/aidycos/aidycexplorer-commit"
 JUGOO_SOURCE=""
 if [[ -r "${JUGOO_SOURCE_FILE}" ]]; then
@@ -357,10 +356,14 @@ if [[ "${jugoo_changed}" == 1 && -n "${jugoo_pending}" && "${jugoo_latest}" == "
   jugoo_changed=0
 fi
 # AidyCExplorer: igual que Jugoo, sin red o sin sello no cuenta.
-explorer_latest="$(
-  timeout 20 git ls-remote --heads "https://github.com/${EXPLORER_REPO}.git" "refs/heads/${EXPLORER_REF}" 2>/dev/null \
-    | awk 'NR==1 {print $1}'
-)" || explorer_latest=""
+explorer_latest="${AIDYCOS_AIDYCEXPLORER_REF:-}"
+if [[ -z "${explorer_latest}" ]]; then
+  # releases/latest redirige a releases/tag/<etiqueta>.
+  explorer_latest="$(curl -fsSL --max-time 20 -o /dev/null -w '%{url_effective}' \
+    "https://github.com/${EXPLORER_REPO}/releases/latest" 2>/dev/null)" || explorer_latest=""
+  [[ "${explorer_latest}" == */releases/tag/v[0-9]* ]] || explorer_latest=""
+  explorer_latest="${explorer_latest##*/}"
+fi
 explorer_current=""
 if [[ -r "${EXPLORER_STAMP}" ]]; then
   explorer_current="$(awk 'NR==1 {print $1}' "${EXPLORER_STAMP}")"

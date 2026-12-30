@@ -10,10 +10,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib-actualizar.sh
 source "${ROOT}/scripts/lib-actualizar.sh"
+# shellcheck source=scripts/lib-aidycexplorer.sh
+source "${ROOT}/scripts/lib-aidycexplorer.sh"
 CACHE="${1:-$(aidycos_cache_dir)}"
 JUGOO_REF="${AIDYCOS_JUGOO_REF:-main}"
-# Versión fija: ver install_aidycexplorer en install-debian-profile.sh.
-EXPLORER_REF="${AIDYCOS_AIDYCEXPLORER_REF:-v1.2.0}"
 HYPR_REPO="${AIDYCOS_HYPR_REPO:-https://github.com/CarlosJGO/hyprConfig.git}"
 HYPR_REF="${AIDYCOS_HYPR_REF:-main}"
 
@@ -56,8 +56,8 @@ avance 0.25 "Jugoo, Hyprland, AidyCExplorer y AidyCPaint"
 copiar_repo https://github.com/aidycsolutions-ctrl/jugoo.git "${JUGOO_REF}" "${CACHE}/repos/jugoo.git"
 copiar_repo "${HYPR_REPO}" "${HYPR_REF}" "${CACHE}/repos/hyprConfig.git"
 # Sin la copia, el perfil lo descarga al aplicar (o deja el instalado).
-copiar_repo https://github.com/aidycsolutions-ctrl/aidycexplorer.git "${EXPLORER_REF}" \
-  "${CACHE}/repos/aidycexplorer.git" \
+rm -rf "${CACHE}/repos/aidycexplorer.git" # hasta la 1.2.0 se clonaba el código
+aidycexplorer_bajar "${CACHE}/aidycexplorer" \
   || echo "Aviso: no se pudo descargar AidyCExplorer; se intentará al aplicar." >&2
 copiar_repo https://github.com/aidycsolutions-ctrl/aidypaint.git "${AIDYCOS_AIDYPAINT_REF:-main}" \
   "${CACHE}/repos/aidypaint.git" \
