@@ -12,6 +12,10 @@ JUGOO_STAMP="${DATA_HOME}/aidycos/jugoo-deploy-stamp"
 # Written by the profile when GitHub's Jugoo could not be merged into the
 # user's own checkout: "<sha> <motivo> <checkout>". That sha is not offered again.
 JUGOO_PENDING="${DATA_HOME}/aidycos/jugoo-pendiente"
+# AidyPaint también vive en su propio repo (scripts/lib-aidypaint.sh).
+AIDYPAINT_REPO="aidycsolutions-ctrl/aidypaint"
+AIDYPAINT_REF="${AIDYCOS_AIDYPAINT_REF:-main}"
+AIDYPAINT_STAMP="${DATA_HOME}/aidycos/aidypaint-commit"
 # Last GitHub answer, read by Configuración to say whether this PC is current.
 UPDATE_STATE="${DATA_HOME}/aidycos/update-state.json"
 JUGOO_SOURCE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/aidycos/jugoo-source"
@@ -364,6 +368,17 @@ explorer_changed=0
 if [[ -n "${explorer_latest}" && -n "${explorer_current}" && "${explorer_latest}" != "${explorer_current}" ]]; then
   explorer_changed=1
 fi
+# AidyPaint: igual. Sin sello es que no se pudo instalar: se vuelve a ofrecer.
+aidypaint_latest="$(
+  timeout 20 git ls-remote --heads "https://github.com/${AIDYPAINT_REPO}.git" "refs/heads/${AIDYPAINT_REF}" 2>/dev/null \
+    | awk 'NR==1 {print $1}'
+)" || aidypaint_latest=""
+aidypaint_current=""
+[[ ! -r "${AIDYPAINT_STAMP}" ]] || aidypaint_current="$(awk 'NR==1 {print $1}' "${AIDYPAINT_STAMP}")"
+aidypaint_changed=0
+if [[ -n "${aidypaint_latest}" && "${aidypaint_latest}" != "${aidypaint_current}" ]]; then
+  aidypaint_changed=1
+fi
 aidycos_changed=0
 [[ "${latest}" == "${current}" ]] || aidycos_changed=1
 
@@ -390,7 +405,7 @@ STATE
 # running. apply.sh takes the lock again before it changes anything.
 release_update_lock
 
-if [[ "${aidycos_changed}" != 1 && "${jugoo_changed}" != 1 && "${explorer_changed}" != 1 ]]; then
+if [[ "${aidycos_changed}" != 1 && "${jugoo_changed}" != 1 && "${explorer_changed}" != 1 && "${aidypaint_changed}" != 1 ]]; then
   echo "AidyCOS está actualizado (${latest:0:8})."
   # The daily timer (systemd sets INVOCATION_ID) must stay quiet when nothing
   # changed. A manual menu/shortcut launch still gets one notification.
@@ -418,8 +433,13 @@ elif [[ "${jugoo_changed}" == 1 ]]; then
   if [[ "${explorer_changed}" == 1 ]]; then
     message+=$'\n\n'"También hay una versión nueva de AidyCExplorer (${explorer_latest:0:8})."
   fi
-else
+elif [[ "${explorer_changed}" == 1 ]]; then
   message="Hay una actualización de AidyCExplorer disponible (${explorer_latest:0:8})."
+else
+  message="Hay una actualización de AidyCPaint disponible (${aidypaint_latest:0:8})."
+fi
+if [[ "${aidypaint_changed}" == 1 && "${aidycos_changed}${jugoo_changed}${explorer_changed}" != 000 ]]; then
+  message+=$'\n\n'"También hay una versión nueva de AidyCPaint (${aidypaint_latest:0:8})."
 fi
 message+=$'\n\n'"¿Quieres descargarla y aplicarla ahora?"
 accept=0

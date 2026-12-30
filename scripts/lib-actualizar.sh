@@ -153,14 +153,18 @@ _aidycos_git_redirect() {
   export GIT_CONFIG_COUNT=$((n + 1))
 }
 
-# git lee Jugoo, AidyCExplorer e hyprConfig de las copias ya descargadas, sin
-# cambiar las direcciones guardadas en cada checkout. Solo vale para este proceso.
+# git lee Jugoo, AidyCExplorer, AidyCPaint e hyprConfig de las copias ya
+# descargadas, sin cambiar las direcciones guardadas en cada checkout. Solo vale
+# para este proceso.
 aidycos_usar_copias() {
   local repos="$1/repos" hypr="${AIDYCOS_HYPR_REPO:-https://github.com/CarlosJGO/hyprConfig.git}"
   hypr="${hypr%.git}"
   _aidycos_git_redirect "${repos}/jugoo" https://github.com/aidycsolutions-ctrl/jugoo
   if [[ -d "${repos}/aidycexplorer.git" ]]; then
     _aidycos_git_redirect "${repos}/aidycexplorer" https://github.com/aidycsolutions-ctrl/aidycexplorer
+  fi
+  if [[ -d "${repos}/aidypaint.git" ]]; then
+    _aidycos_git_redirect "${repos}/aidypaint" https://github.com/aidycsolutions-ctrl/aidypaint
   fi
   _aidycos_git_redirect "${repos}/hyprConfig" "${hypr}"
   if [[ "${hypr}" == https://github.com/* ]]; then

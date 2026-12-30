@@ -51,13 +51,16 @@ copiar_repo() {
   mv "${nuevo}" "${dest}"
 }
 
-avance 0.25 "Jugoo, Hyprland y AidyCExplorer"
+avance 0.25 "Jugoo, Hyprland, AidyCExplorer y AidyCPaint"
 copiar_repo https://github.com/aidycsolutions-ctrl/jugoo.git "${JUGOO_REF}" "${CACHE}/repos/jugoo.git"
 copiar_repo "${HYPR_REPO}" "${HYPR_REF}" "${CACHE}/repos/hyprConfig.git"
 # Sin la copia, el perfil lo descarga al aplicar (o deja el instalado).
 copiar_repo https://github.com/aidycsolutions-ctrl/aidycexplorer.git "${EXPLORER_REF}" \
   "${CACHE}/repos/aidycexplorer.git" \
   || echo "Aviso: no se pudo descargar AidyCExplorer; se intentará al aplicar." >&2
+copiar_repo https://github.com/aidycsolutions-ctrl/aidypaint.git "${AIDYCOS_AIDYPAINT_REF:-main}" \
+  "${CACHE}/repos/aidypaint.git" \
+  || echo "Aviso: no se pudo descargar AidyCPaint; se intentará al aplicar." >&2
 
 avance 0.45 "Herramienta aidycos"
 # python3-setuptools ya está en el perfil: así pip no descarga nada.
