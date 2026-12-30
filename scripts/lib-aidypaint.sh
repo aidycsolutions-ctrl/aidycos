@@ -37,3 +37,26 @@ aidypaint_sellar() {
   mkdir -p "$(dirname "${stamp}")"
   printf '%s\n' "${sha}" >"${stamp}"
 }
+
+# Una copia en ~/.local (de «actualizar-aidypaint.sh --user» o install.sh) va
+# antes en el PATH: tras actualizar se seguía abriendo la versión vieja. Quita
+# solo los archivos del programa; un enlace o un checkout de git no se tocan.
+aidypaint_quitar_copia_usuario() {
+  local bin="${HOME}/.local/bin/aidypaint" dir="${XDG_DATA_HOME:-${HOME}/.local/share}/aidypaint"
+  if [[ -L "${bin}" || -L "${dir}" || -e "${dir}/.git" ]]; then
+    echo "Aviso: tu copia de AidyCPaint en ~/.local es un enlace o un checkout; se abrirá esa y no la de AidyCOS." >&2
+    return 0
+  fi
+  if [[ -f "${bin}" ]]; then
+    if ! grep -q 'python3 -m aidypaint' "${bin}"; then
+      echo "Aviso: ${bin} no es de AidyCPaint; se abrirá ese programa y no el de AidyCOS." >&2
+      return 0
+    fi
+    rm -f -- "${bin}"
+    echo "Se quitó la copia antigua de AidyCPaint en ~/.local; se usa la de AidyCOS."
+  fi
+  [[ -d "${dir}" ]] || return 0
+  rm -rf -- "${dir}/aidypaint/__pycache__"
+  rm -f -- "${dir}"/aidypaint/*.py "${dir}"/{README.md,LICENSE,aidypaint.png,uninstall.sh}
+  rmdir -- "${dir}/aidypaint" "${dir}" 2>/dev/null || true
+}

@@ -1699,6 +1699,7 @@ install_aidypaint() {
     update-desktop-database "${desktop_dir}" >/dev/null 2>&1 || true
   fi
   aidypaint_sellar "${source}"
+  aidypaint_quitar_copia_usuario
   rm -rf "${staging_dir}"
   if [[ "${PROFILE_REFRESH}" != 1 ]]; then
     echo "AidyCPaint instalada. Ábrela desde el menú o con: aidypaint ui"
