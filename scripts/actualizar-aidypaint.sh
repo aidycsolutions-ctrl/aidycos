@@ -26,4 +26,5 @@ if [[ "${mode}" == --system ]]; then
     install -D -m 0644 "/usr/share/applications/${entry}" "${HOME}/.local/share/applications/${entry}"
   done
   aidypaint_sellar "${work}/aidypaint"
+  aidypaint_quitar_copia_usuario
 fi

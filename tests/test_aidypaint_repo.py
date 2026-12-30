@@ -66,6 +66,28 @@ class AidyPaintRepoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / "dest/aidypaint/__main__.py").is_file())
 
+    def clean_user_copy(self, launcher: str) -> tuple[Path, Path]:
+        home = self.root / "home"
+        program = home / ".local/bin/aidypaint"
+        code = home / ".local/share/aidypaint/aidypaint/ui.py"
+        for path, text in ((program, launcher), (code, "viejo")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        subprocess.run(["bash", "-c", f"set -euo pipefail; source '{LIB}'; aidypaint_quitar_copia_usuario"],
+                       env=self.env, check=True, capture_output=True, timeout=30)
+        return program, code
+
+    def test_old_user_copy_does_not_hide_the_new_version(self) -> None:
+        program, code = self.clean_user_copy('#!/bin/sh\nexec python3 -m aidypaint "$@"\n')
+        self.assertFalse(program.exists())
+        self.assertFalse(code.parents[1].exists())
+        for name in ("install-debian-profile.sh", "actualizar-aidypaint.sh"):
+            self.assertIn("  aidypaint_quitar_copia_usuario\n", (SCRIPTS / name).read_text(encoding="utf-8"))
+
+    def test_someone_elses_program_is_kept(self) -> None:
+        program, code = self.clean_user_copy("#!/bin/sh\necho otro\n")
+        self.assertTrue(program.exists() and code.exists())
+
     def test_there_is_only_one_copy_and_updates_follow_it(self) -> None:
         self.assertFalse((ROOT / "packaging/aidypaint").exists())
         for path in SCRIPTS.iterdir():
