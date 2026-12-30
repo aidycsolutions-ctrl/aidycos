@@ -27,7 +27,7 @@ KNOWN_APPLICATION_NAMES = {
     "aidychat": "AidyChat",
     "aidycalc": "Calculadora",
     "aidynotas": "Bloc de notas",
-    "aidypaint": "AidyPaint",
+    "aidypaint": "AidyCPaint",
     "aidycexplorer": "AidyCExplorer",
     "aidycos-onlyoffice": "OnlyOffice",
     "onlyoffice": "OnlyOffice",

@@ -329,7 +329,7 @@ function M.final()
     hl.window_rule({ name = "aidycos-aidypaint-opaco", match = { class = "^(aidypaint|aidypaint-visor)$" },
                      opacity = "1.0 override", no_blur = true })
     hl.window_rule({ name = "aidycos-aidypaint-animacion",
-                     match = { class = "^(aidypaint)$", title = "^AidyPaint — Animación$" },
+                     match = { class = "^(aidypaint)$", title = "^AidyC?Paint — Animación$" },
                      float = true, size = { "900", "620" }, center = true })
     for _, title in ipairs({ "Control Center", "Phone Panel", "Phone Pairing", "AI Prompt" }) do
         hl.window_rule({

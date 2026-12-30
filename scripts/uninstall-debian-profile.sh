@@ -719,6 +719,7 @@ remove_user_bits() {
   remove_path "${data_home}/aidycos/patches"
   remove_path "${data_home}/aidycos/venv"
   remove_path "${data_home}/aidycos/github-commit"
+  remove_path "${data_home}/aidycos/aidypaint-commit"
   # Keep shared-printers.json and other user data under aidycos/ if present.
 }
 
