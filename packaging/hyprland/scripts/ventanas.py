@@ -94,6 +94,8 @@ _AIDYC_EXE_PREFIXES = ("/opt/aidyc/AidyC", "/usr/lib/aidyc", "/usr/bin/aidyc")
 # AidyC stays apart from the normal desktops (Hyprland rule in aidycos.lua).
 AIDYC_SPECIAL = "aidyc"
 AIDYC_WS = "special:" + AIDYC_SPECIAL
+# AidyC centers its own dialogs: leave them alone within this distance.
+AIDYC_CENTER_SLOP = 40
 # /usr/local/bin/aidyc first: it downloads AidyC when it is not installed yet.
 AIDYC_LAUNCHERS = ("/usr/local/bin/aidyc", "/usr/bin/aidyc", "/opt/aidyc/AidyC/AidyC")
 # Cursor distance from a screen edge that snaps on release (Windows-style).
@@ -1352,6 +1354,17 @@ def center_aidyc_window(window: dict[str, Any]) -> None:
     ax, ay, aw, ah = window_area(window)
     x, y, width, height = geometry(window)
     if width <= 0 or height <= 0:
+        return
+    # AidyC already centers its dialogs on the whole monitor; the work area is
+    # shorter (Jugoo bar), so re-centering slid them ~28 px under the pointer.
+    # Only step in when the window is really off-center (e.g. left at 0,0) or
+    # its top is hidden under the bar.
+    mx, my, mw, mh = monitor_bounds(monitor_by_id(int(window.get("monitor") or 0)))
+    if (
+        y >= ay
+        and abs(mx + (mw - width) // 2 - x) <= AIDYC_CENTER_SLOP
+        and abs(my + (mh - height) // 2 - y) <= AIDYC_CENTER_SLOP
+    ):
         return
     new_x = ax + (aw - width) // 2
     # Taller than the work area: keep its top (title bar) under the Jugoo bar.

@@ -316,6 +316,14 @@ class AidyCWindowTests(unittest.TestCase):
         window["at"], window["size"] = [0, 0], [1920, 1080]
         self.assertEqual(self._center(window), ["movewindowpixel exact 0 57,address:0xa"])
 
+    def test_center_leaves_dialogs_aidyc_already_centered(self) -> None:
+        window = _window("0xa", class_name="Toplevel", title="Retiro")
+        # Centered on the whole monitor, not on the work area below the bar.
+        window["at"], window["size"] = [660, 290], [600, 500]
+        self.assertEqual(self._center(window), [])
+        window["at"] = [0, 0]
+        self.assertEqual(self._center(window), ["movewindowpixel exact 660 318,address:0xa"])
+
     def test_center_skips_already_centered_and_fullscreen(self) -> None:
         window = _window("0xa", class_name="aidyc", title="AidyC")
         window["at"], window["size"] = [561, 267], [800, 600]

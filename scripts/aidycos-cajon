@@ -36,6 +36,8 @@ DRAWER_PIN = 0
 DRAWER_PULSE = bytes((0x1B, 0x70, 0x00, 0x19, 0xFA))
 DRAWER_DEVICES = ("/dev/usb/lp0", "/dev/usb/lp1")
 DRAWER_WRITE_TIMEOUT = 0.4
+# Mientras CUPS imprime, ``usblp`` suelta la impresora y /dev/usb/lp* no existe.
+DRAWER_PORT_WAIT = 2.0
 _CUPS_BIN_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 _OFFICE_PRINTER_RE = re.compile(r"hp[_\- ]?smart[_\- ]?tank|hewlett", re.IGNORECASE)
 # Un pulso son 5 bytes. Una factura es mucho más grande. Por debajo de esto
@@ -118,6 +120,20 @@ def drawer_device_candidates(device: str | None = None) -> list[str]:
     return present or list(DRAWER_DEVICES)
 
 
+def _wait_for_port(candidates: list[str], wait: float) -> bool:
+    """Espera hasta ``wait`` s a que algún puerto exista y se pueda escribir.
+
+    Al reaparecer, el nodo es de root un instante, hasta que udev le pone grupo.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        if any(os.access(path, os.W_OK) for path in candidates):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def _write_pulse(path: str, payload: bytes, timeout: float) -> tuple[bool, str]:
     """Abre el nodo, escribe y cierra. No bloquea más de ``timeout`` segundos."""
     fd = -1
@@ -169,9 +185,11 @@ def openCashDrawer(
     timeout: float = DRAWER_WRITE_TIMEOUT,
     dry_run: bool = False,
     pulse: bytes | None = None,
+    wait: float = DRAWER_PORT_WAIT,
 ) -> tuple[bool, str]:
     """Escribe el pulso ESC/POS en ``/dev/usb/lp*``.
 
+    Si no hay ningún puerto (CUPS está imprimiendo) lo espera hasta ``wait`` s.
     Un puerto apagado, ausente o en STALL se registra y devuelve ``False``.
     No lanza: la venta puede seguir.
     """
@@ -182,6 +200,10 @@ def openCashDrawer(
         if dry_run:
             logger.info("Prueba en seco: no se abre el cajón en %s", target)
             return True, f"dry-run {target}"
+        if not any(os.path.exists(path) for path in candidates):
+            logger.info("%s no existe: se espera hasta %.1f s", target, wait)
+            _wait_for_port(candidates, wait)
+            candidates = drawer_device_candidates(device)
         errors: list[str] = []
         for index, path in enumerate(candidates):
             opened, detail = _write_pulse(path, payload, timeout)

@@ -9,6 +9,10 @@ Al terminar de enviar, CUPS espera 7 + 1 s a que la impresora conteste. Las
 térmicas baratas no contestan nunca, y el cajón o el ticket que venga detrás
 espera ese tiempo. La marca ``unidir`` le dice a CUPS que no espere. Solo afecta
 a impresoras con ese mismo identificador USB y no hace falta reiniciar CUPS.
+
+``--cerrar-lento`` añade ``delay-close``: CUPS espera 1 s antes de soltar la
+impresora, por si el pulso del cajón se pierde al soltarla enseguida.
+Activar otra térmica conserva las que ya estaban.
 """
 from __future__ import annotations
 
@@ -47,15 +51,25 @@ def usb_printers(root: Path = SYSFS) -> list[tuple[str, str]]:
     return list(found.items())
 
 
-def quirk_text(usb_id: str) -> str:
+def saved_quirks(path: Path) -> dict[str, str]:
+    """Térmicas ya activadas: ``{"0416:5011": "unidir"}``."""
+    saved: dict[str, str] = {}
+    for line in _read(path).splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and _ID_RE.match(f"{parts[0]}:{parts[1]}"):
+            saved[f"{parts[0][2:]}:{parts[1][2:]}".lower()] = " ".join(parts[2:])
+    return saved
+
+
+def quirk_text(usb_id: str, *, delay_close: bool = False, saved: dict[str, str] | None = None) -> str:
     match = _ID_RE.match(usb_id)
     if not match:
         raise ValueError(f"Identificador USB no válido: {usb_id} (ejemplo: 0483:070b)")
     vendor, product = (part.lower() for part in match.groups())
-    return (
-        "# AidyCOS: esta térmica no contesta a CUPS; no esperar 8 s por trabajo.\n"
-        f"0x{vendor} 0x{product} unidir\n"
-    )
+    quirks = dict(saved or {})
+    quirks[f"{vendor}:{product}"] = "unidir delay-close" if delay_close else "unidir"
+    lines = [f"0x{key[:4]} 0x{key[5:]} {flags}\n" for key, flags in quirks.items()]
+    return "# AidyCOS: esta térmica no contesta a CUPS; no esperar 8 s por trabajo.\n" + "".join(lines)
 
 
 def main(
@@ -64,6 +78,9 @@ def main(
     parser = argparse.ArgumentParser(description="Evita la espera de CUPS en la térmica USB.")
     parser.add_argument("accion", nargs="?", choices=("ver", "activar", "quitar"), default="ver")
     parser.add_argument("--id", default="", help="Identificador USB (lsusb), p. ej. 0483:070b.")
+    parser.add_argument(
+        "--cerrar-lento", action="store_true", help="Con activar: añade delay-close (1 s)."
+    )
     args = parser.parse_args(argv)
     try:
         if args.accion == "quitar":
@@ -84,10 +101,11 @@ def main(
                 )
                 return 1
             usb_id = printers[0][0]
-        text = quirk_text(usb_id)
+        saved = saved_quirks(quirks)
+        text = quirk_text(usb_id, delay_close=args.cerrar_lento, saved=saved)
         if args.accion == "ver":
-            active = _read(quirks) == text.strip()
-            print("Ya está activado." if active else f"Sin activar para {usb_id}.")
+            flags = saved.get(usb_id.lower().replace("0x", ""))
+            print(f"Ya está activado ({flags})." if flags else f"Sin activar para {usb_id}.")
             return 0
         quirks.write_text(text, encoding="utf-8")
         os.chmod(quirks, 0o644)

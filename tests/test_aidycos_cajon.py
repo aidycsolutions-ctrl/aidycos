@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -111,9 +112,20 @@ class DrawerCommandTests(unittest.TestCase):
         cajon = _load()
         missing = "/dev/usb/does-not-exist-aidycos"
         with self.assertLogs("aidycos.cajon", level="ERROR"):
-            opened, detail = cajon.openCashDrawer(device=missing, timeout=0.05)
+            opened, detail = cajon.openCashDrawer(device=missing, timeout=0.05, wait=0)
         self.assertFalse(opened)
         self.assertIn(missing, detail)
+
+    def test_waits_for_the_port_cups_is_holding(self) -> None:
+        cajon = _load()
+        with tempfile.TemporaryDirectory() as temp:
+            port = Path(temp) / "lp0"
+            timer = threading.Timer(0.15, port.write_bytes, args=(b"",))
+            timer.start()
+            self.addCleanup(timer.join)
+            opened, detail = cajon.openCashDrawer(device=str(port), timeout=0.5, wait=5)
+            self.assertEqual((opened, detail), (True, str(port)))
+            self.assertEqual(port.read_bytes(), cajon.DRAWER_PULSE)
 
     def test_write_error_is_logged_not_raised(self) -> None:
         cajon = _load()

@@ -928,6 +928,8 @@ sudo install -D -m 0644 \
 sudo install -m 0755 "${ROOT}/scripts/aidycos-onlyoffice" /usr/local/bin/aidycos-onlyoffice
 sudo install -m 0755 "${ROOT}/scripts/aidycos-cajon" /usr/local/bin/aidycos-cajon
 # Solo se instala: en la caja se activa a mano (sudo aidycos-termica-rapida activar).
+# No activarlo aquí hasta comprobar en una caja que el cajón abre siempre con la
+# marca puesta y con el AidyC que antepone 64 ceros al pulso.
 sudo install -m 0755 "${ROOT}/scripts/aidycos-termica-rapida" /usr/local/bin/aidycos-termica-rapida
 install -D -m 0755 "${ROOT}/scripts/aidycos-cajon" "${HOME}/.local/bin/aidycos-cajon"
 # Pone al día la barra cuando su checkout no aceptó Jugoo de GitHub solo.

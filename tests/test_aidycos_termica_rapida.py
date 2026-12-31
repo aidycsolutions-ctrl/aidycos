@@ -55,6 +55,23 @@ class TermicaRapidaTests(unittest.TestCase):
         self.assertEqual(self.run_main("quitar"), 0)
         self.assertFalse(self.quirks.exists())
 
+    def test_delay_close_and_several_printers(self) -> None:
+        self.assertEqual(self.run_main("activar", "--id", "0483:070B"), 0)
+        self.assertEqual(self.run_main("activar", "--id", "0x0416:0x5011", "--cerrar-lento"), 0)
+        self.assertEqual(
+            self.quirks.read_text().splitlines()[1:],
+            ["0x0483 0x070b unidir", "0x0416 0x5011 unidir delay-close"],
+        )
+        # Volver a activar cambia la marca de esa térmica, sin repetirla.
+        self.assertEqual(self.run_main("activar", "--id", "0416:5011"), 0)
+        self.assertEqual(self.quirks.read_text().splitlines()[-1], "0x0416 0x5011 unidir")
+        self.assertEqual(len(self.quirks.read_text().splitlines()), 3)
+        self.add("1-1", "0416", "5011")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.module.main([], root=self.root, quirks=self.quirks)
+        self.assertIn("Ya está activado (unidir).", out.getvalue())
+
     def test_does_not_guess(self) -> None:
         self.assertEqual(self.run_main("activar"), 1)
         self.add("1-1", "0483", "070b")
