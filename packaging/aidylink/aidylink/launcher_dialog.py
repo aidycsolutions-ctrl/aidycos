@@ -49,7 +49,9 @@ class LauncherDialog(Gtk.Dialog):
         self._attempt = threading.Event()   # al ponerse, el intento en marcha se abandona
         self._busy = False
         self._started_server = False
-        self._listed: list[installer.Phone] | None = None
+        self._listed: tuple[list[installer.Phone], bool] | None = None
+        self._unreachable: dict[str, float] = {}
+        self._looking = threading.Lock()
         self._retry = self.add_button("Reintentar", Gtk.ResponseType.APPLY)
         self.add_button("Cerrar", Gtk.ResponseType.CLOSE)
         self.set_default_size(620, 440)
@@ -177,11 +179,19 @@ class LauncherDialog(Gtk.Dialog):
 
     def _watch_phones(self) -> None:
         def look() -> None:
+            if not self._looking.acquire(blocking=False):
+                return      # la búsqueda anterior sigue
+            try:
+                asleep = installer.reconnect(self._unreachable)
+            except installer.InstallError:
+                asleep = False
+            finally:
+                self._looking.release()
             try:
                 found = [p for p in installer.phones() if p.state in ("device", "unauthorized")]
             except installer.InstallError:
                 found = []
-            self._later(self._list_phones, found)
+            self._later(self._list_phones, found, asleep)
 
         def tick() -> bool:
             if self._closed.is_set() or self._stack.get_visible_child_name() != "scan":
@@ -192,14 +202,16 @@ class LauncherDialog(Gtk.Dialog):
         self._background(look)
         GLib.timeout_add_seconds(3, tick)
 
-    def _list_phones(self, found: list[installer.Phone]) -> None:
-        if found == self._listed or self._busy:
+    def _list_phones(self, found: list[installer.Phone], asleep: bool = False) -> None:
+        if self._busy or (found, asleep) == self._listed:
             return
-        self._listed = found
+        self._listed = (found, asleep)
         for child in self._phones.get_children():
             child.destroy()
         if found:
             self._phones.pack_start(_text("<b>Celulares ya conectados a este PC</b>"), False, False, 0)
+        elif asleep:
+            self._phones.pack_start(_text("Hay un celular en la red que no responde. <b>Enciende su pantalla</b> y espera unos segundos."), False, False, 0)
         for phone in found:
             row = Gtk.Box(spacing=8)
             how = "por Wi‑Fi" if "_adb-tls" in phone.serial or ":" in phone.serial else "por cable"

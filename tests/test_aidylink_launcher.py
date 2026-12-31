@@ -33,9 +33,9 @@ class LauncherInstallTests(unittest.TestCase):
         patcher = mock.patch.object(li.time, "sleep")
         patcher.start()
         self.addCleanup(patcher.stop)
-        avahi = mock.patch.object(li, "_avahi", return_value=[])
-        self.avahi = avahi.start()
-        self.addCleanup(avahi.stop)
+        browse = mock.patch.object(li, "_browse", return_value="")
+        self.browse = browse.start()
+        self.addCleanup(browse.stop)
 
     def test_qr_uses_fresh_credentials_that_need_no_escaping(self) -> None:
         name, password = li.new_credentials()
@@ -66,13 +66,46 @@ class LauncherInstallTests(unittest.TestCase):
         with mock.patch.object(li, "adb", fake):
             self.assertEqual(li._connected(GUID, lambda: False), "192.0.2.5:40001")
 
+    def test_reconnects_a_known_phone_that_changed_port(self) -> None:
+        # Lo que anunció el Redmi al apagar y encender la depuración inalámbrica.
+        old, new = "192.0.2.5:36401", "192.0.2.5:34755"
+        self.browse.return_value = (
+            f"=;wlo1;IPv4;{GUID};_adb-tls-connect._tcp;local;a.local;192.0.2.5;36401;\n"
+            f"=;wlo1;IPv4;{GUID}\\032\\0402\\041;_adb-tls-connect._tcp;local;a.local;192.0.2.5;34755;\n")
+        online: list[str] = []
+
+        def connect(args):
+            if args[1] == old:
+                return f"failed to connect to '{old}': Connection refused"
+            online.append(args[1])
+            return f"connected to {new}"
+        fake = FakeAdb(connect=connect, devices=lambda _a: "".join(f"{s} device\n" for s in online))
+        failed: dict[str, float] = {}
+        with mock.patch.object(li, "adb", fake):
+            li.reconnect(failed)
+            self.assertEqual((online, list(failed)), ([new], [old]))
+            li.reconnect(failed)
+            self.assertEqual(online, [new])     # ya está: no se repite
+            online.clear()
+            self.assertEqual(li._connected(GUID, lambda: False), new)
+
+    def test_says_when_a_phone_is_there_but_asleep(self) -> None:
+        self.browse.return_value = f"+;wlo1;IPv4;{GUID};_adb-tls-connect._tcp;local\n"
+        with mock.patch.object(li, "adb", FakeAdb()):
+            self.assertTrue(li.reconnect({}))
+        with mock.patch.object(li, "adb", FakeAdb(devices="USB1 device model:A\n")):
+            self.assertFalse(li.reconnect({}))
+        self.browse.return_value = ""
+        with mock.patch.object(li, "adb", FakeAdb()):
+            self.assertFalse(li.reconnect({}))
+
     def test_the_system_search_covers_for_adb(self) -> None:
         self.assertEqual(li.parse_avahi(
             "+;wlo1;IPv4;x;_adb-tls-pairing._tcp;local\n"
             "=;wlo1;IPv6;x;_adb-tls-pairing._tcp;local;a.local;fe80::1;37000;\n"
             "=;wlo1;IPv4;aidyc\\032mio;_adb-tls-pairing._tcp;local;a.local;192.0.2.5;37000;\n"),
             [("aidyc mio", "_adb-tls-pairing._tcp", "192.0.2.5:37000")])
-        self.avahi.return_value = [("x", li._PAIRING, "192.0.2.5:1")]
+        self.browse.return_value = "=;wlo1;IPv4;x;_adb-tls-pairing._tcp;local;a.local;192.0.2.5;1;\n"
         with mock.patch.object(li, "adb", FakeAdb()):
             self.assertEqual(li.services(li._PAIRING), [("x", li._PAIRING, "192.0.2.5:1")])
 

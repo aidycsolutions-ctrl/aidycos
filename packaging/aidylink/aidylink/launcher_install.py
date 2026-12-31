@@ -136,32 +136,65 @@ def parse_services(output: str) -> list[tuple[str, str, str]]:
     return found
 
 
+def _avahi_name(text: str) -> str:
+    return re.sub(r"\\(\d{3})", lambda m: chr(int(m[1])), text)
+
+
 def parse_avahi(output: str) -> list[tuple[str, str, str]]:
     """Las líneas resueltas de ``avahi-browse -p``; solo IPv4, que es lo que anuncia adb."""
     found = []
     for line in output.splitlines():
         parts = line.split(";")
         if len(parts) >= 9 and parts[0] == "=" and parts[2] == "IPv4":
-            name = re.sub(r"\\(\d{3})", lambda m: chr(int(m[1])), parts[3])
-            found.append((name, parts[4], f"{parts[7]}:{parts[8]}"))
+            found.append((_avahi_name(parts[3]), parts[4], f"{parts[7]}:{parts[8]}"))
     return found
 
 
-def _avahi(kind: str) -> list[tuple[str, str, str]]:
+def _browse(kind: str) -> str:
     if not shutil.which("avahi-browse"):
-        return []
+        return ""
     try:
+        # Un anuncio viejo que ya nadie contesta la alarga a 5 s: con menos se perdería el bueno.
         done = subprocess.run(["avahi-browse", "-rpt", kind], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=4, text=True, errors="replace")
+                              stderr=subprocess.DEVNULL, timeout=9, text=True, errors="replace")
     except (subprocess.TimeoutExpired, OSError):
-        return []
-    return parse_avahi(done.stdout)
+        return ""
+    return done.stdout
 
 
-def services(kind: str) -> list[tuple[str, str, str]]:
-    """Lo que ve adb y, si no ve nada, lo que ve el sistema: el de adb falla en algunas redes."""
+def services(kind: str, browsed: str | None = None) -> list[tuple[str, str, str]]:
+    """Lo que ven adb y el sistema: el de adb falla en algunas redes o se queda con lo viejo."""
     seen = [s for s in parse_services(adb("mdns", "services", timeout=5)) if s[1] == kind]
-    return seen or _avahi(kind)
+    return list(dict.fromkeys(seen + parse_avahi(_browse(kind) if browsed is None else browsed)))
+
+
+def base_name(name: str) -> str:
+    """Al reactivar la depuración el celular se anuncia como ``nombre (2)``, y el anuncio viejo,
+    con un puerto que ya no responde, sigue un rato en la red."""
+    return re.sub(r" \(\d+\)$", "", name)
+
+
+def reconnect(failed: dict[str, float], every: float = 20) -> bool:
+    """Conecta los celulares ya vinculados que se anuncian; adb no siempre lo hace solo. Los que
+    no lo están lo rechazan. ``failed`` recuerda cuándo falló cada dirección, para no insistir.
+    Devuelve si hay alguno anunciado que no contesta: con la pantalla apagada pasa."""
+    online = {p.serial for p in phones() if p.ready}
+    found: dict[str, list[str]] = {}
+    browsed = _browse(_CONNECT)
+    for name, _kind, address in services(_CONNECT, browsed):
+        found.setdefault(base_name(name), []).append(address)
+    for name, addresses in found.items():
+        if any(s == name or s.startswith((f"{name}.", f"{name} (")) or s in addresses for s in online):
+            continue
+        for address in addresses:
+            if time.monotonic() - failed.get(address, -every) < every:
+                continue
+            if "connected to" in adb("connect", address, timeout=8):
+                failed.pop(address, None)
+                break
+            failed[address] = time.monotonic()
+    announced = {base_name(_avahi_name(p[3])) for p in (l.split(";") for l in browsed.splitlines()) if len(p) > 3 and p[0] == "+"}
+    return not online and bool(announced - set(found))
 
 
 def _wait(what: Callable[[], object], seconds: float, cancelled: Callable[[], bool], message: str):
@@ -200,11 +233,11 @@ def _connected(guid: str, cancelled: Callable[[], bool]) -> str:
 
     def ready() -> str:
         online = {p.serial for p in phones() if p.ready}
-        mine = [s for s in online if s == guid or s.startswith(f"{guid}.")]
+        mine = [s for s in online if s == guid or s.startswith((f"{guid}.", f"{guid} ("))]
         if mine:
             return mine[0]
         for name, _kind, address in services(_CONNECT):
-            if name != guid:
+            if base_name(name) != guid:
                 continue
             if address in online:
                 return address
