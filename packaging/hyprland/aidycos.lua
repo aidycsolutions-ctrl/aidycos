@@ -323,6 +323,11 @@ function M.final()
     hl.window_rule({ name = "aidycos-aidyc-espacio-tk",
                      match = { class = "^(Toplevel|Tk|tk)$", title = "^AidyC($|\\s+\\d|\\s+-\\s|\\s+(Login|Bienvenido|Welcome))" },
                      workspace = "special:aidyc" })
+    -- Diálogos de AidyC (Tk): aparecen en su sitio, sin crecer ni rebotar.
+    hl.window_rule({ name = "aidycos-aidyc-dialogos-sin-anim", match = { class = "^Toplevel$" }, no_anim = true })
+    -- Retiro nace a pantalla completa: sin esto entra a media pantalla y salta.
+    hl.window_rule({ name = "aidycos-aidyc-retiro",
+                     match = { class = "^Toplevel$", title = "^Retirar Efectivo$" }, fullscreen = true })
     -- AidyPaint: los colores tienen que verse tal cual, sin transparencia ni
     -- desenfoque del fondo. La ventana de Animación flota para no robarle
     -- medio escritorio al lienzo.

@@ -1025,14 +1025,30 @@ def focus_and_raise(address: str) -> None:
     target = normalize_address(address)
     if not target:
         return
-    for window in query("clients"):
+    clients = query("clients")
+    # A foreign window sharing AidyC's space (a PDF it opened) is covered by it.
+    in_aidyc_space = any(
+        normalize_address(c.get("address")) == target
+        and (c.get("workspace") or {}).get("name") == AIDYC_WS
+        and not is_aidyc_window(c)
+        for c in clients
+    )
+    for window in clients:
         if not is_managed(window) or is_minimized(window):
             continue
         peer = normalize_address(window.get("address"))
         if not peer or peer == target:
             continue
-        if int(window.get("fullscreen") or 0):
-            request("dispatch " + _dispatch_text(f"fullscreenstate 0 0,address:{window['address']}"))
+        if not int(window.get("fullscreen") or 0):
+            continue
+        if (
+            not in_aidyc_space
+            and (window.get("workspace") or {}).get("name") == AIDYC_WS
+            and is_aidyc_window(window)
+        ):
+            # AidyC lives fullscreen in its own space: it covers no other window.
+            continue
+        request("dispatch " + _dispatch_text(f"fullscreenstate 0 0,address:{window['address']}"))
     request("dispatch " + _dispatch_text(f"focuswindow address:{address}"))
     request("dispatch " + _dispatch_text("bringactivetotop"))
     request("dispatch " + _dispatch_text(f"alterzorder top,address:{address}"))

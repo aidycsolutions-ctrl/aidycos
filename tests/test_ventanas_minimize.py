@@ -234,6 +234,31 @@ class MinimizeFocusTests(unittest.TestCase):
         second = dict(_window("0xb00", focus=1, class_name="google-chrome"), pid=30)
         self.assertEqual(self._alt_tab_scene(first, second, active="0xa00"), ["0xb00"])
 
+    def _unfullscreened(self, target: str, *windows: dict) -> list[str]:
+        requests: list[str] = []
+        with (
+            mock.patch.object(ventanas, "query", return_value=list(windows)),
+            mock.patch.object(ventanas, "request", side_effect=requests.append),
+            mock.patch.object(ventanas, "_executable", return_value="/usr/bin/python3"),
+            mock.patch.object(ventanas, "_dispatch_text", side_effect=lambda text: text),
+        ):
+            ventanas.focus_and_raise(target)
+        return [cmd.rsplit(":", 1)[1] for cmd in requests if "fullscreenstate" in cmd]
+
+    def test_focus_keeps_aidyc_fullscreen_in_its_space(self) -> None:
+        aidyc = dict(_window("0xa", class_name="Tk", title="AidyC", workspace="special:aidyc",
+                             workspace_id=-98), fullscreen=2)
+        video = dict(_window("0xb", class_name="mpv"), fullscreen=2)
+        term = _window("0xc", class_name="foot")
+        self.assertEqual(self._unfullscreened("0xc", aidyc, video, term), ["0xb"])
+
+        # On a normal desktop, or over a window opened inside its space, it does cover.
+        self.assertEqual(
+            self._unfullscreened("0xc", dict(aidyc, workspace={"id": 1, "name": "1"}), term), ["0xa"]
+        )
+        pdf = _window("0xd", class_name="evince", workspace="special:aidyc", workspace_id=-98)
+        self.assertEqual(self._unfullscreened("0xd", aidyc, pdf), ["0xa"])
+
     def test_cmd_alt_tab_does_not_switch_workspace(self) -> None:
         first = _window("0xaaa", workspace="1", workspace_id=1)
         second = _window("0xbbb", workspace="1", workspace_id=1)
