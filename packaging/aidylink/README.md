@@ -24,6 +24,9 @@ mensaje se enruta por la API `/aidychat`.
 
 El certificado se crea solo en `~/.local/share/aidylink/tls/` (necesita `openssl`) y el
 teléfono recuerda su huella. Si se borra esa carpeta, hay que emparejar de nuevo.
+
+Si Jugoo tiene su IA encendida y el modelo instalado, la mascota del launcher le pregunta lo que no
+entiende (`assistant.py`): solo por 47836, de una en una y sin mezclarse con la conversación del PC.
 Un teléfono sin uso caduca a los 90 días. Cinco códigos fallidos desde un equipo,
 o veinte en total, bloquean el emparejamiento 10 minutos.
 

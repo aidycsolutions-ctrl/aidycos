@@ -29,6 +29,7 @@ from pathlib import Path
 from . import MOBILE_PORT, MOBILE_TLS_PORT, PROTOCOL
 from .config import LinkConfig
 from .messages import MAX_ATTACHMENT_BYTES, LinkMessage
+from .assistant import Assistant
 from .mobile_clipboard import MAX_CHARS, ClipboardBridge
 from .mobile_security import DeviceStore, PinGuard, load_tls, make_proof, match_proof
 from .netutil import detect_lan_ip
@@ -508,6 +509,8 @@ class MobileGateway:
         self._receive_file = receive_file
         self._downloads_dir = downloads_dir
         self.clipboard = ClipboardBridge(self._clipboard_changed)
+        self.assistant = Assistant()
+        self._asking: set[asyncio.Task] = set()
 
     def _purge_idents(self) -> None:
         dead = [tok for tok, ident in self._idents.items() if not ident.active]
@@ -681,10 +684,29 @@ class MobileGateway:
                 )
             self._refresh_clipboard_watch()
             return True
+        if mtype == "ask":
+            # It can take a minute: the channel must keep reading meanwhile.
+            task = asyncio.create_task(self._answer(session, msg))
+            self._asking.add(task)
+            task.add_done_callback(self._asking.discard)
+            return True
         if mtype == "forget":
             self.forget_device(session.node_id)
             return True
         return False
+
+    async def _answer(self, session: MobileSession, msg: dict[str, Any]) -> None:
+        reply = await self.assistant.ask(msg.get("text"), msg.get("history"))
+        try:
+            await self._ws_send_text(
+                session.writer,
+                json.dumps(
+                    {"type": "ask_ok", "id": str(msg.get("id") or ""), **reply},
+                    ensure_ascii=False,
+                ),
+            )
+        except Exception:
+            LOGGER.debug("phone left before the answer")
 
     def forget_device(self, node_id: str) -> bool:
         """Revoke a remembered phone and hang up if it is connected."""
@@ -705,6 +727,8 @@ class MobileGateway:
 
     async def stop(self) -> None:
         await self.clipboard.stop()
+        for task in list(self._asking):
+            task.cancel()
         for session in list(self._sessions.values()):
             try:
                 session.writer.close()
@@ -1287,6 +1311,7 @@ class MobileGateway:
                                 if secure or not resume
                                 else [],
                                 **({"proof": pc_proof} if pc_proof else {}),
+                                **({"ai": await self.assistant.check()} if secure else {}),
                             },
                             ensure_ascii=False,
                         ),

@@ -21,7 +21,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging" / "aidylink"))
 
-from aidylink import mobile_clipboard, mobile_gateway, thumbs  # noqa: E402
+from aidylink import assistant, mobile_clipboard, mobile_gateway, thumbs  # noqa: E402
 from aidylink.mobile_gateway import MobileGateway, free_name  # noqa: E402
 from aidylink.mobile_security import (  # noqa: E402
     DEVICE_TTL_S, DeviceStore, PinGuard, make_proof, match_proof,
@@ -239,6 +239,38 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
             if not self.gw.clipboard.watching:
                 break
         self.assertFalse(self.gw.clipboard.watching)
+
+    async def test_la_mascota_pregunta_a_la_ia_sin_parar_el_canal(self):
+        seguir = asyncio.Event()
+
+        async def run(mode, payload, timeout):
+            if mode == "check":
+                return {"ready": True}
+            await seguir.wait()
+            self.pedido = payload
+            return {"text": "Porque sí", "ai": True}
+
+        with mock.patch.object(assistant, "_run", run):
+            phone = await Phone.open(self.gw.tls_port)
+            self.assertTrue((await phone.pair())["ai"])
+            phone.send(type="ask", id="1", text="por qué", history=[
+                {"role": "user", "content": "hola"}, {"role": "system", "content": "no"}, "basura"])
+            phone.send(type="ask", id="2", text="otra")
+            self.assertEqual((await phone.recv("ask_ok"))["id"], "2")
+            phone.send(type="clipboard", text="sigue vivo")
+            await phone.recv("clipboard_ok")
+            seguir.set()
+            self.assertEqual(await phone.recv("ask_ok"), {"type": "ask_ok", "id": "1", "text": "Porque sí"})
+        self.assertEqual(self.pedido["history"], [{"role": "user", "content": "hola"}])
+
+    async def test_la_ia_no_se_ofrece_ni_contesta_sin_cifrar(self):
+        with mock.patch.object(assistant, "_run", mock.AsyncMock(return_value={"ready": True})) as run:
+            web = await Phone.open(self.gw.port, secure=False)
+            web.send(type="hello", pin="123456", name="Web")
+            self.assertNotIn("ai", await web.recv())
+            web.send(type="ask", id="1", text="hola")
+            await asyncio.sleep(0.05)
+            run.assert_not_called()
 
     async def test_archivo_grande_y_nombres(self):
         phone = await Phone.open(self.gw.tls_port)
